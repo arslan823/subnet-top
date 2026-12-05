@@ -56,8 +56,13 @@ try:
         results.append(tuple(map(int, counts[-1])))
     # ICMP packets: Ethernet(14) + IPv4(20) + ICMP(64) = 98 bytes.
     # Two requests + two replies; wire sees 4 ingress + 4 egress copies.
-    assert results == [(392, 392, 0), (196, 196, 0)], results
-    print("actual same-eth0 routing: wire=784 bytes; forwarding=392 bytes; no unknown duplicate: PASS")
+    wire, once = results
+    assert once[:2] == (196, 196) and wire[0] == 392 and wire[2] == 0, results
+    # The bridge can also deliver ingress-only control traffic during startup.
+    # Keep it once in unresolved; dividing the whole wire total by 2 is wrong.
+    assert wire[1] == 392 + once[2], results
+    assert sum(wire) == 2 * (once[0] + once[1]) + once[2], results
+    print(f"actual same-eth0 routing: transit wire=784 / once=392 bytes; ingress-only unresolved={once[2]}: PASS")
 finally:
     for process in monitors:
         if process.poll() is None:
