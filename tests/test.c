@@ -41,6 +41,30 @@ int main(void) {
     consume(tagged, 72, 72, 1); assert(totals.total_tx == before + 140);
     advance(1000); assert(traffic_rate(&totals, epoch, 40, 0) == 0);
     assert(key('B') == 0 && nu == 0 && as_mode == 0);
+    key('A'); forwarding = 1;
+    /* Two IP packets observed ingress AND egress on a one-arm router. */
+    frame(p, "95.85.100.1", 0); consume(p, 64, 64, 0); consume(p, 64, 64, 1);
+    frame(p, "95.85.100.1", 1); consume(p, 64, 64, 0); consume(p, 64, 64, 1);
+    assert(nu == 1 && tab[used[0]].net == 20661);
+    assert(totals.total_tx == 64 && totals.total_rx == 64 && totals.total_unresolved == 0);
+    assert(providers[0].total_tx == 64 && providers[0].total_rx == 64);
+    /* Unknown traffic is counted once, with its direction explicitly unresolved. */
+    frame(p, "203.0.113.1", 0); consume(p, 64, 64, 0); consume(p, 64, 64, 1);
+    assert(totals.total_unresolved == 64);
+    assert(traffic_rate(&totals, epoch + 1, 2, 0) == 192 * 8.0 / 1e6 / 2);
+    assert(hide_unknown == 1); key('U'); assert(hide_unknown == 0);
+    key('U'); assert(hide_unknown == 1);
+    /* A full BGP table must not turn TM <-> foreign traffic into ambiguous data. */
+    char tmp[] = "/tmp/subnet-top-bgp-XXXXXX"; int fd = mkstemp(tmp); assert(fd >= 0);
+    FILE *f = fdopen(fd, "w"); assert(f);
+    fputs("203.0.113.0/24\t64500\t1\tForeign test AS\n", f); fclose(f);
+    bgp_path = tmp; bgpload(); unlink(tmp);
+    frame(p, "95.85.100.1", 0); struct in_addr foreign;
+    assert(inet_pton(AF_INET, "203.0.113.1", &foreign) == 1);
+    memcpy(p + 30, &foreign.s_addr, 4); consume(p, 64, 64, 0);
+    assert(totals.total_rx == 128 && totals.total_unresolved == 64);
+    frame(p, "95.85.100.1", 1); memcpy(p + 26, &foreign.s_addr, 4); consume(p, 64, 64, 0);
+    assert(totals.total_tx == 128 && totals.total_unresolved == 64);
     puts("statistics, parser, VLAN, longest-prefix, merger, idle expiry: PASS");
     return 0;
 }

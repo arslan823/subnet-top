@@ -1,3 +1,11 @@
+Subnet-Top 2.0.1
+
+- Add --forwarding for one-arm routers: capture ingress only, count each forwarded packet once.
+- Classify either IP endpoint, preferring the bundled Turkmenistan ASNs when a full BGP table is installed.
+- Keep ambiguous traffic in totals with explicitly unresolved direction; never divide counters by two.
+- Hide Other / unknown by default; U reveals it without changing totals.
+- Show accounting mode and separate TX/RX/unresolved rates; add a real same-interface forwarding regression test.
+
 Subnet-Top 2.0.0
 
 - Buffered libpcap capture in a dedicated pthread; ncursesw rendering outside the statistics lock.

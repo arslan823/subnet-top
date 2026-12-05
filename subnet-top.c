@@ -41,7 +41,7 @@ struct bgpnode {uint32_t child[2], asn, nameid, peers;};
 static struct bgpnode *bgp; static uint32_t bn=1,bc;
 static char **names; static uint32_t nn=1,nc;
 static const char *bgp_path="/var/lib/subnet-top/bgp.tsv";
-static int bgp_on=1, as_mode=1, hide_unknown=0;
+static int bgp_on=1, as_mode=1, hide_unknown=1;
 static void *grow(void *p,size_t n){void *q=realloc(p,n);if(!q){perror("realloc");exit(1);}return q;}
 static uint32_t node(void){if(bn>=bc){uint32_t old=bc;bc=bc?bc*2:65536;bgp=grow(bgp,(size_t)bc*sizeof *bgp);memset(bgp+old,0,(bc-old)*sizeof *bgp);}return bn++;}
 static uint32_t nameid(const char *s){if(nn>=nc){nc=nc?nc*2:65536;names=grow(names,(size_t)nc*sizeof *names);}names[nn]=strdup(s);if(!names[nn])exit(1);return nn++;}
@@ -49,7 +49,7 @@ static void bgpload(void){FILE *f=fopen(bgp_path,"r");if(!f)f=fopen("/usr/share/
 static uint32_t bgplook(uint32_t ip,int *prefix){if(!bgp)return 0;uint32_t j=1,best=0;for(int i=0;j&&i<=32;i++){if(bgp[j].asn){best=j;*prefix=i;}if(i==32)break;j=bgp[j].child[(ip>>(31-i))&1];}return best;}
 
 static const char *provider(uint32_t route){if(!route)return "Other / unknown";switch(bgp[route].asn){case 20661:return "TurkmenTelecom";case 51495:case 205471:return "AGTS";case 219194:return "TurkmenDomain";case 201558:return "TFEB Bank";case 59974:return "TMCell";case 204579:return "Turkmen Hemrasi";default:return names[bgp[route].nameid];}}
-static unsigned add(uint32_t ip,int out,unsigned len){int b=bits;uint32_t net=ip&mask(b), route=0;if(bgp_on&&(route=bgplook(ip,&b)))net=ip&mask(b);else if(custom)for(int i=0;i<nr;i++)if((ip&rules[i].mask)==rules[i].net){net=rules[i].net;b=rules[i].bits;break;}if(bgp_on&&as_mode){net=route?bgp[route].asn:0;if(net==205471)net=51495;b=-1;}unsigned j=(unsigned)(((uint64_t)net*2654435761u)^((uint32_t)b*2246822519u));j=(j^(j>>16))&(N-1);while(tab[j].used&&(tab[j].net!=net||tab[j].bits!=b))j=(j+1)&(N-1);if(!tab[j].used){if(nu>=N-1){overflow+=len;return N;}tab[j]=(struct entry){.net=net,.bits=b,.used=1,.route=route};used[nu++]=j;}if(out)tab[j].tx+=len;else tab[j].rx+=len;return j;}
+static unsigned add(uint32_t ip,int out,unsigned len){int b=bits;uint32_t net=ip&mask(b), route=0;if(bgp_on&&(route=bgplook(ip,&b)))net=ip&mask(b);else if(custom)for(int i=0;i<nr;i++)if((ip&rules[i].mask)==rules[i].net){net=rules[i].net;b=rules[i].bits;break;}if(bgp_on&&as_mode){net=route?bgp[route].asn:0;if(net==205471)net=51495;b=-1;}unsigned j=(unsigned)(((uint64_t)net*2654435761u)^((uint32_t)b*2246822519u));j=(j^(j>>16))&(N-1);while(tab[j].used&&(tab[j].net!=net||tab[j].bits!=b))j=(j+1)&(N-1);if(!tab[j].used){if(nu>=N-1){overflow+=len;return N;}tab[j]=(struct entry){.net=net,.bits=b,.used=1,.route=route};used[nu++]=j;}if(out>0)tab[j].tx+=len;else if(out==0)tab[j].rx+=len;return j;}
 /* Capture owns pcap; curses is used only by the main thread. The mutex protects
  * bounded batches and snapshots, never terminal output or sorting. */
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -59,6 +59,7 @@ static atomic_int running = 1;
 static char capture_error[PCAP_ERRBUF_SIZE];
 static pcap_t *capture;
 static unsigned char local_mac[6];
+static int forwarding;
 static unsigned drops, received, ifdrops;
 static double row_rates[N][3];
 #define HIST 900
@@ -66,6 +67,14 @@ static double history[HIST][2][2];
 static unsigned hp, hn;
 static int graph_mode, window_sec = 60, scale_mode;
 static uint64_t clock_sec(void) { return (uint64_t)now(); }
+static int domestic(uint32_t route) {
+    if (!route) return 0;
+    switch (bgp[route].asn) {
+        case 20661: case 51495: case 205471: case 219194:
+        case 201558: case 59974: case 204579: return 1;
+        default: return 0;
+    }
+}
 static void advance(uint64_t sec) {
     if (sec <= epoch) return;
     /* Preserve idle periods as zero samples, even if the UI is slow. */
@@ -81,6 +90,7 @@ static void advance(uint64_t sec) {
     epoch = sec;
 }
 static void consume(const unsigned char *p, unsigned cap, unsigned len, int out) {
+    if (forwarding && out) return; /* Never count the outgoing copy of transit. */
     if (cap < 14) return;
     unsigned off = 14, proto = p[12] * 256u + p[13];
     while (proto == 0x8100 || proto == 0x88a8 || proto == 0x9100) {
@@ -92,8 +102,28 @@ static void consume(const unsigned char *p, unsigned cap, unsigned len, int out)
     if (ihl < 20 || cap < off + ihl) return;
     unsigned iplen = p[off+2] * 256u + p[off+3];
     if (iplen < ihl || len < off + iplen) return;
-    uint32_t ip; memcpy(&ip, p + off + (out ? 16 : 12), 4);
-    unsigned slot = add(ntohl(ip), out, len);
+    uint32_t ip; memcpy(&ip, p + off + (out ? 16 : 12), 4); ip = ntohl(ip);
+    if (forwarding) {
+        uint32_t src, dst; int prefix = 0;
+        memcpy(&src, p + off + 12, 4); memcpy(&dst, p + off + 16, 4);
+        src = ntohl(src); dst = ntohl(dst);
+        uint32_t a = bgplook(src, &prefix), b = bgplook(dst, &prefix);
+        /* A full RIS table also identifies the foreign server: prefer our
+         * bundled Turkmenistan ASN set when exactly one endpoint belongs to it. */
+        if (domestic(a) && !domestic(b)) b = 0;
+        else if (domestic(b) && !domestic(a)) a = 0;
+        /* Identify the monitored ASN endpoint, independently of Ethernet direction.
+         * Ambiguous endpoints remain in total without inventing TX/RX direction. */
+        if (a && !b) { ip = src; out = 0; }
+        else if (b && !a) { ip = dst; out = 1; }
+        else {
+            uint32_t aa = a ? bgp[a].asn : 0, bb = b ? bgp[b].asn : 0;
+            if (aa == 205471) aa = 51495;
+            if (bb == 205471) bb = 51495;
+            ip = a && b && aa == bb && as_mode ? src : 0; out = -1;
+        }
+    }
+    unsigned slot = add(ip, out, len);
     traffic_add(&totals, epoch, out, len);
     if (slot == N) return;
     traffic_add(&traffic[slot], epoch, out, len);
@@ -156,9 +186,10 @@ static char *choose(int list) {
     char *name = strdup(all[number(s, 1, n)-1].if_name); if_freenameindex(all); return name;
 }
 static void help(void) {
-    puts("Subnet-Top 2.0.0\nUsage: subnet-top [-i IFACE] [-p 0..32] [-c FILE] [-f] [-t 1..60] [-n ROWS] [-l]\n"
+    puts("Subnet-Top 2.0.1\nUsage: subnet-top [-i IFACE] [-p 0..32] [-c FILE] [-f] [-t 1..60] [-n ROWS] [-l]\n"
          "A ASN, B BGP, C CIDR, +/- prefix, 1 Total, 2 TX, 3 RX, P provider, U unknown, G history, T period, S scale, H help, Q quit.\n"
-         "Ethernet IPv4 only; TX/RX relative to interface MAC. Rates: completed 2/10/40 seconds, Mbps.\n"
+         "--forwarding: one-arm router, count ingress once; TX toward / RX from known ASN endpoint.\n"
+         "Default: Ethernet IPv4, TX/RX relative to interface MAC. Rates: completed 2/10/40 seconds, Mbps.\n"
          "-t UI refresh seconds (capture independent), -f fixed prefix, -l interfaces. --no-update handled by launcher.");
 }
 static void panel(int g, int y, int h, int w, double data[HIST][2][2], unsigned pos, unsigned count, double scale) {
@@ -193,8 +224,8 @@ static void panel(int g, int y, int h, int w, double data[HIST][2][2], unsigned 
 }
 static void display(const char *iface, int limit, int ui) {
     static double data[HIST][2][2];
-    unsigned count, pos, num, lost, recv, device_lost; uint64_t omitted, total_tx, total_rx;
-    double total_rate[3]; const int windows[] = {2, 10, 40};
+    unsigned count, pos, num, lost, recv, device_lost; uint64_t omitted, total_tx, total_rx, unresolved;
+    double total_rate[3], tx_rate, rx_rate, unresolved_rate; const int windows[] = {2, 10, 40};
     pthread_mutex_lock(&lock);
     advance(clock_sec()); num = nu;
     for (unsigned i = 0; i < num; i++) {
@@ -204,14 +235,18 @@ static void display(const char *iface, int limit, int ui) {
     }
     for (int k = 0; k < 3; k++) total_rate[k] = traffic_rate(&totals, epoch, windows[k], 0);
     total_tx = totals.total_tx; total_rx = totals.total_rx;
+    unresolved = totals.total_unresolved;
+    tx_rate = traffic_rate(&totals, epoch, 2, 1); rx_rate = traffic_rate(&totals, epoch, 2, 2);
+    unresolved_rate = total_rate[0] - tx_rate - rx_rate;
     lost = drops; recv = received; device_lost = ifdrops; omitted = overflow;
     memcpy(data, history, sizeof data); count = hn; pos = hp;
     pthread_mutex_unlock(&lock);
     qsort(rows, num, sizeof *rows, cmp);
-    if (!ui) { printf("%s 2s %.3f 10s %.3f 40s %.3f Mbps TX-bytes %llu RX-bytes %llu drops %u ifdrops %u overflow-bytes %llu\n", iface, total_rate[0], total_rate[1], total_rate[2], (unsigned long long)total_tx, (unsigned long long)total_rx, lost, device_lost, (unsigned long long)omitted); fflush(stdout); return; }
+    if (!ui) { printf("%s %s 2s %.3f 10s %.3f 40s %.3f Mbps TX-bytes %llu RX-bytes %llu unresolved-bytes %llu drops %u ifdrops %u overflow-bytes %llu\n", iface, forwarding ? "FORWARD-ONCE" : "INTERFACE", total_rate[0], total_rate[1], total_rate[2], (unsigned long long)total_tx, (unsigned long long)total_rx, (unsigned long long)unresolved, lost, device_lost, (unsigned long long)omitted); fflush(stdout); return; }
     erase();
     if (LINES < 8 || COLS < 60) { mvaddnstr(0, 0, "Resize terminal to at least 60x8; Q quits", COLS - 1); refresh(); return; }
-    mvprintw(0, 0, "SUBNET-TOP 2.0.0 | %s | %s | %s Mbps", iface, as_mode ? "ASN" : bgp_on ? "BGP" : custom ? "CIDR" : "fixed", sortmode == 1 ? "TX" : sortmode == 2 ? "RX" : "TOTAL");
+    mvprintw(0, 0, "SUBNET-TOP 2.0.1 | %s | %s | %s Mbps", iface, as_mode ? "ASN" : bgp_on ? "BGP" : custom ? "CIDR" : "fixed", sortmode == 1 ? "TX" : sortmode == 2 ? "RX" : "TOTAL");
+    printw(" | %s", forwarding ? "FORWARD-ONCE" : "INTERFACE TX+RX");
     if (graph_mode) {
         double scale = 1; static const double fixed[] = {0, 100, 200, 500, 1000};
         for (unsigned i = 0; i < count && i < (unsigned)window_sec; i++) for (int g = 0; g < 2; g++) for (int d = 0; d < 2; d++)
@@ -223,7 +258,7 @@ static void display(const char *iface, int limit, int ui) {
     } else {
         mvprintw(2, 0, "%-24s %9s %9s %9s", "NETWORK / PROVIDER", "2s", "10s", "40s");
         double maximum = 0;
-        for (unsigned i = 0; i < num; i++) if (row_rates[i][0] > maximum) maximum = row_rates[i][0];
+        for (unsigned i = 0; i < num; i++) if ((!hide_unknown || rows[i].route) && row_rates[rows[i].index][0] > maximum) maximum = row_rates[rows[i].index][0];
         if (maximum < 0.001) maximum = 1;
         unsigned shown = 0;
         for (unsigned i = 0; i < num && shown < (unsigned)limit && shown < (unsigned)(LINES - 7); i++) {
@@ -242,8 +277,10 @@ static void display(const char *iface, int limit, int ui) {
         }
     }
     mvprintw(LINES-3, 0, "TOTAL %.2f / %.2f / %.2f Mbps | drops %u (%.2f%%) ifdrops %u", total_rate[0], total_rate[1], total_rate[2], lost, recv ? lost * 100.0 / recv : 0, device_lost);
+    mvprintw(LINES-1, 0, "2s: TX %.2f RX %.2f unresolved %.2f Mbps", tx_rate, rx_rate, unresolved_rate);
     mvprintw(LINES-2, 0, "[A] ASN [B] BGP [G] History [1/2/3] Sort [H] Help [Q] Quit");
     mvprintw(1, 0, "Cumulative TX %.2f MB / RX %.2f MB | groups %u", total_tx / 1e6, total_rx / 1e6, num);
+    if (unresolved) printw(" | unresolved %.2f MB", unresolved / 1e6);
     if (omitted) mvprintw(1, 0, "Capacity reached: %llu ungrouped bytes", (unsigned long long)omitted);
     refresh();
 }
@@ -274,6 +311,7 @@ static int open_capture(const char *iface) {
     if (rc < 0) { fprintf(stderr, "%s\n", pcap_geterr(capture)); return -1; }
     if (rc > 0) fprintf(stderr, "pcap: %s\n", pcap_statustostr(rc));
     if (pcap_datalink(capture) != DLT_EN10MB) { fprintf(stderr, "Ethernet link type required (no any/tunnel capture)\n"); return -1; }
+    if (forwarding && pcap_setdirection(capture, PCAP_D_IN) < 0) { fprintf(stderr, "Ingress capture: %s\n", pcap_geterr(capture)); return -1; }
     if (pcap_setnonblock(capture, 1, err) < 0) { fprintf(stderr, "%s\n", err); return -1; }
     int fd = socket(AF_INET, SOCK_DGRAM, 0); struct ifreq req = {0};
     snprintf(req.ifr_name, sizeof req.ifr_name, "%s", iface);
@@ -284,12 +322,13 @@ static int open_capture(const char *iface) {
 }
 int main(int argc, char **argv) {
     char *iface = NULL, *path = "/etc/subnet-top/networks.conf"; int req = 0, interval = 1, limit = 30, opt;
-    static const struct option opts[] = {{"help", 0, NULL, 'h'}, {"version", 0, NULL, 'v'}, {NULL, 0, NULL, 0}};
+    static const struct option opts[] = {{"help", 0, NULL, 'h'}, {"version", 0, NULL, 'v'}, {"forwarding", 0, NULL, 'F'}, {NULL, 0, NULL, 0}};
     while ((opt = getopt_long(argc, argv, "i:p:c:ft:n:lhv", opts, NULL)) != -1) switch (opt) {
         case 'i': iface = optarg; break; case 'p': bits = number(optarg, 0, 32); break;
+        case 'F': forwarding = 1; break;
         case 'c': path = optarg; req = 1; break; case 'f': custom = bgp_on = as_mode = 0; break;
         case 't': interval = number(optarg, 1, 60); break; case 'n': limit = number(optarg, 1, 10000); break;
-        case 'l': choose(1); return 0; case 'v': puts("2.0.0"); return 0; case 'h': help(); return 0; default: help(); return 2;
+        case 'l': choose(1); return 0; case 'v': puts("2.0.1"); return 0; case 'h': help(); return 0; default: help(); return 2;
     }
     if (optind != argc) { help(); return 2; }
     if (!iface) iface = choose(0);
