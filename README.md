@@ -1,4 +1,4 @@
-# Subnet-Top v1.1.0
+# Subnet-Top v1.1.1
 
 Консольный монитор IPv4-трафика для Linux с агрегацией по CIDR-подсетям, сортировкой по TX/RX/Total и интерактивным выбором интерфейса. Аналог iftop для мониторинга сетей вместо отдельных IP-адресов.
 
@@ -7,8 +7,8 @@
 После успешной сборки GitHub Actions пакет доступен в [Releases](https://github.com/arslan823/subnet-top/releases).
 
 ```bash
-wget https://github.com/arslan823/subnet-top/releases/download/v1.1.0/subnet-top_1.1.0_amd64.deb
-sudo apt install -y ./subnet-top_1.1.0_amd64.deb
+wget https://github.com/arslan823/subnet-top/releases/download/v1.1.1/subnet-top_1.1.1_amd64.deb
+sudo apt install -y ./subnet-top_1.1.1_amd64.deb
 sudo subnet-top-update-bgp
 sudo subnet-top
 ```
@@ -81,7 +81,7 @@ sudo apt install -y git build-essential dpkg
 git clone https://github.com/arslan823/subnet-top.git
 cd subnet-top
 sh build.sh
-sudo apt install -y ./subnet-top_1.1.0_amd64.deb
+sudo apt install -y ./subnet-top_1.1.1_amd64.deb
 sudo subnet-top
 ```
 
