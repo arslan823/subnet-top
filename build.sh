@@ -6,17 +6,19 @@ root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 mkdir -p "$root/DEBIAN" "$root/usr/bin" "$root/etc/subnet-top" "$root/usr/share/doc/subnet-top"
 ${CC:-cc} -O2 -Wall -Wextra -Werror -static -o "$root/usr/bin/subnet-top" subnet-top.c
+install -m 755 update-bgp.py "$root/usr/bin/subnet-top-update-bgp"
 install -m 644 networks.conf "$root/etc/subnet-top/networks.conf"
 install -m 644 README.md "$root/usr/share/doc/subnet-top/README.md"
 cat > "$root/DEBIAN/control" <<CONTROL
 Package: subnet-top
-Version: 1.0.0
+Version: 1.1.0
 Architecture: $arch
 Maintainer: Subnet Top contributors <maintainer@example.invalid>
 Section: net
 Priority: optional
+Depends: python3, ca-certificates
 Description: Real-time IPv4 bandwidth monitor grouped by CIDR
  Linux AF_PACKET monitor with interactive interface selection.
 CONTROL
 printf '/etc/subnet-top/networks.conf\n' > "$root/DEBIAN/conffiles"
-dpkg-deb --root-owner-group --build "$root" "subnet-top_1.0.0_${arch}.deb"
+dpkg-deb --root-owner-group --build "$root" "subnet-top_1.1.0_${arch}.deb"
