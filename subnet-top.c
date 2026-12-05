@@ -90,21 +90,28 @@ static void advance(uint64_t sec) {
     for (int g = 0; g < 2; g++) traffic_expire(&providers[g], epoch, sec);
     epoch = sec;
 }
+static void credit(struct traffic *s, uint64_t sec, int out, unsigned len) {
+    if (sec <= epoch && epoch - sec >= SLOTS) {
+        if (out < 0) s->total_unresolved += len;
+        else if (out) s->total_tx += len;
+        else s->total_rx += len;
+    } else traffic_add(s, sec, out, len);
+}
 static void account(uint32_t ip, int out, unsigned len, uint64_t sec) {
     unsigned slot = add(ip, out, len);
-    traffic_add(&totals, sec, out, len);
+    credit(&totals, sec, out, len);
     if (slot == N) return;
-    traffic_add(&traffic[slot], sec, out, len);
+    credit(&traffic[slot], sec, out, len);
     uint32_t route = tab[slot].route, asn = route ? bgp[route].asn : 0;
     int g = asn == 20661 ? 0 : (asn == 51495 || asn == 205471) ? 1 : -1;
     if (g >= 0) {
-        traffic_add(&providers[g], sec, out, len);
+        credit(&providers[g], sec, out, len);
         if (out >= 0 && sec < epoch && epoch - sec <= hn)
             history[(hp + HIST - (epoch - sec)) % HIST][g][out ? 0 : 1] += len * 8.0 / 1e6;
     }
 }
 #define PENDING 4096
-struct pending_nat { struct nat_key key; uint64_t sec; double until; unsigned len; int used; };
+struct pending_nat { struct nat_key key; uint64_t sec; double until; unsigned len; uint32_t fallback_ip; int fallback_out, used; };
 static struct pending_nat pending[PENDING];
 static unsigned pending_next;
 static void pending_flush(int force) {
@@ -112,7 +119,7 @@ static void pending_flush(int force) {
     for (unsigned i = 0; i < PENDING; i++) if (pending[i].used) {
         struct pending_nat *p = &pending[i]; uint32_t remote; int out;
         if (nat_active && nat_get(&p->key, &remote, &out)) { account(remote, out, p->len, p->sec); p->used = 0; }
-        else if (force || t >= p->until || !nat_active) { account(0, -1, p->len, p->sec); p->used = 0; }
+        else if (force || t >= p->until || !nat_active) { account(p->fallback_ip, p->fallback_out, p->len, p->sec); p->used = 0; }
     }
 }
 static void consume(const unsigned char *p, unsigned cap, unsigned len, int out) {
@@ -155,10 +162,10 @@ static void consume(const unsigned char *p, unsigned cap, unsigned len, int out)
         }
         /* Replies can race the NEW event. Buffer only metadata for at most
          * 250 ms, retaining the packet's original statistics second. */
-        if (out < 0 && ports && nat_active) {
+        if (ports && nat_active) {
             struct pending_nat *v = &pending[pending_next];
-            if (v->used) account(0, -1, v->len, v->sec);
-            *v = (struct pending_nat){.key=key, .sec=epoch, .until=now()+0.25, .len=len, .used=1};
+            if (v->used) account(v->fallback_ip, v->fallback_out, v->len, v->sec);
+            *v = (struct pending_nat){.key=key, .sec=epoch, .until=now()+0.25, .len=len, .fallback_ip=ip, .fallback_out=out, .used=1};
             pending_next = (pending_next + 1) % PENDING; return;
         }
     }
@@ -262,11 +269,12 @@ static void panel(int g, int y, int h, int w, double data[HIST][2][2], unsigned 
 }
 static void display(const char *iface, int limit, int ui) {
     static double data[HIST][2][2];
-    unsigned count, pos, num, lost, recv, device_lost, ct_overflows; uint64_t omitted, total_tx, total_rx, unresolved, ct_hits; int ct_active;
+    unsigned count, pos, num, lost, recv, device_lost, ct_overflows; uint64_t omitted, total_tx, total_rx, unresolved, ct_hits, provider_bytes[2][2]; int ct_active;
     double total_rate[3], tx_rate[3], rx_rate[3], unresolved_rate; const int windows[] = {2, 10, 40};
     pthread_mutex_lock(&lock);
     advance(clock_sec()); pending_flush(0); num = nu;
     ct_active = nat_active; ct_hits = nat_hits; ct_overflows = nat_overflows;
+    for (int g = 0; g < 2; g++) { provider_bytes[g][0] = providers[g].total_tx; provider_bytes[g][1] = providers[g].total_rx; }
     for (unsigned i = 0; i < num; i++) {
         unsigned j = used[i]; rows[i] = tab[j]; rows[i].index = i;
         for (int k = 0; k < 3; k++) row_rates[i][k] = traffic_rate(&traffic[j], epoch, windows[k], sortmode == 1 ? 1 : sortmode == 2 ? 2 : 0);
@@ -284,7 +292,7 @@ static void display(const char *iface, int limit, int ui) {
     memcpy(data, history, sizeof data); count = hn; pos = hp;
     pthread_mutex_unlock(&lock);
     qsort(rows, num, sizeof *rows, cmp);
-    if (!ui) { printf("%s %s 2s %.3f 10s %.3f 40s %.3f Mbps TX-bytes %llu RX-bytes %llu unresolved-bytes %llu drops %u ifdrops %u overflow-bytes %llu conntrack %s nat-hits %llu cache-evictions %u\n", iface, forwarding ? "FORWARD-ONCE" : "INTERFACE", total_rate[0], total_rate[1], total_rate[2], (unsigned long long)total_tx, (unsigned long long)total_rx, (unsigned long long)unresolved, lost, device_lost, (unsigned long long)omitted, ct_active ? "on" : "off", (unsigned long long)ct_hits, ct_overflows); fflush(stdout); return; }
+    if (!ui) { printf("%s %s 2s %.3f 10s %.3f 40s %.3f Mbps TX-bytes %llu RX-bytes %llu unresolved-bytes %llu drops %u ifdrops %u overflow-bytes %llu conntrack %s nat-hits %llu cache-evictions %u TT-TX %llu TT-RX %llu AGTS-TX %llu AGTS-RX %llu\n", iface, forwarding ? "FORWARD-ONCE" : "INTERFACE", total_rate[0], total_rate[1], total_rate[2], (unsigned long long)total_tx, (unsigned long long)total_rx, (unsigned long long)unresolved, lost, device_lost, (unsigned long long)omitted, ct_active ? "on" : "off", (unsigned long long)ct_hits, ct_overflows, (unsigned long long)provider_bytes[0][0], (unsigned long long)provider_bytes[0][1], (unsigned long long)provider_bytes[1][0], (unsigned long long)provider_bytes[1][1]); fflush(stdout); return; }
     erase();
     if (LINES < 12 || COLS < 60) { mvaddnstr(0, 0, "Resize terminal to at least 60x12; Q quits", COLS - 1); refresh(); return; }
     mvprintw(0, 0, "SUBNET-TOP 2.0.3 | %s | %s | %s Mbps", iface, as_mode ? "ASN" : bgp_on ? "BGP" : custom ? "CIDR" : "fixed", sortmode == 1 ? "TX" : sortmode == 2 ? "RX" : "TOTAL");

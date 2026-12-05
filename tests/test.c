@@ -95,6 +95,8 @@ int main(void) {
     nat_put(reply, remote, 1, 999, clock_sec()+100, 1); assert(nat_get(&reply, &remote, &dir));
     nat_callback(NFCT_T_DESTROY, ct, NULL); assert(!nat_get(&reply, &remote, &dir));
     nfct_destroy(ct); nat_active = 0;
+    reset_stats(); account(0x5f556401, 1, 64, epoch - SLOTS);
+    assert(totals.total_tx == 64 && traffic_rate(&totals, epoch, 40, 0) == 0);
     /* Verify actual curses cells: footer stays visible and has all directions. */
     setenv("TERM", "xterm-256color", 1);
     FILE *screen_in = tmpfile(), *screen_out = tmpfile(); assert(screen_in && screen_out);

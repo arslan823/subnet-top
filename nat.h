@@ -56,6 +56,8 @@ static int nat_callback(enum nf_conntrack_msg_type type, struct nf_conntrack *ct
     uint8_t proto = nfct_get_attr_u8(ct, ATTR_ORIG_L4PROTO);
     if (proto != IPPROTO_TCP && proto != IPPROTO_UDP) return NFCT_CB_CONTINUE;
     if (nfct_attr_is_set(ct, ATTR_ZONE) && nfct_get_attr_u16(ct, ATTR_ZONE)) return NFCT_CB_CONTINUE;
+    if (nfct_attr_is_set(ct, ATTR_ORIG_ZONE) && nfct_get_attr_u16(ct, ATTR_ORIG_ZONE)) return NFCT_CB_CONTINUE;
+    if (nfct_attr_is_set(ct, ATTR_REPL_ZONE) && nfct_get_attr_u16(ct, ATTR_REPL_ZONE)) return NFCT_CB_CONTINUE;
     uint32_t status = nfct_get_attr_u32(ct, ATTR_STATUS);
     if (!(status & (IPS_SRC_NAT | IPS_DST_NAT))) return NFCT_CB_CONTINUE;
     struct nat_key orig = {.src=ntohl(nfct_get_attr_u32(ct, ATTR_ORIG_IPV4_SRC)), .dst=ntohl(nfct_get_attr_u32(ct, ATTR_ORIG_IPV4_DST)),

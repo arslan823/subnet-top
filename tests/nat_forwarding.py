@@ -77,6 +77,8 @@ for line in sys.stdin:
     # 20 requests (100+42 Ethernet/IP/UDP), 20 responses (1000+42).
     assert tx == 20840 and rx == 2840, (tx, rx, unknown, output, errors)
     hits = re.findall(r'nat-hits (\d+)', output); assert hits and int(hits[-1]) >= 20, output
+    groups = re.findall(r'TT-TX (\d+) TT-RX (\d+) AGTS-TX (\d+) AGTS-RX (\d+)', output)
+    assert groups and tuple(map(int, groups[-1])) == (10420, 1420, 10420, 1420), output
     print(f"one-arm DNAT+MASQUERADE existing+new UDP flows: RX={rx}, TX={tx}, no double count: PASS")
 finally:
     for p in monitors + clients + servers:
