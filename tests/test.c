@@ -13,6 +13,12 @@ int main(void) {
     assert(fabs(traffic_rate(&s, 101, 2, 1) - 4.0) < 1e-9);
     assert(fabs(traffic_rate(&s, 101, 10, 0) - 0.8) < 1e-9);
     assert(fabs(traffic_rate(&s, 101, 40, 0) - 0.2) < 1e-9);
+    traffic_expire(&s, 100, 103);
+    assert(traffic_rate(&s, 103, 2, 0) == 0);
+    assert(fabs(traffic_rate(&s, 103, 40, 0) - 0.2) < 1e-9);
+    traffic_add(&s, 103, 0, 500000);
+    assert(traffic_rate(&s, 104, 2, 1) == 0);
+    assert(fabs(traffic_rate(&s, 104, 2, 2) - 2.0) < 1e-9);
     traffic_expire(&s, 100, 141); assert(traffic_rate(&s, 141, 40, 0) == 0);
     assert(s.total_tx == 1000000);
     bgp_path = "turkmenistan.tsv"; bgpload(); epoch = 100;
@@ -30,6 +36,9 @@ int main(void) {
     frame(p, "95.85.100.1", 1); memmove(p + 18, p + 14, 46); p[12] = 0x81; p[13] = 0; p[16] = 8; p[17] = 0;
     consume(p, 68, 68, 1); assert(totals.total_tx == before + 68);
     consume(p, 16, 68, 1); assert(totals.total_tx == before + 68);
+    unsigned char tagged[72]; memcpy(tagged, p, 16); tagged[16] = 0x81; tagged[17] = 0;
+    tagged[18] = tagged[19] = 0; memcpy(tagged + 20, p + 16, 52);
+    consume(tagged, 72, 72, 1); assert(totals.total_tx == before + 140);
     advance(1000); assert(traffic_rate(&totals, epoch, 40, 0) == 0);
     assert(key('B') == 0 && nu == 0 && as_mode == 0);
     puts("statistics, parser, VLAN, longest-prefix, merger, idle expiry: PASS");

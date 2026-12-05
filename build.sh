@@ -20,7 +20,7 @@ Architecture: $arch
 Maintainer: Subnet Top contributors <maintainer@example.invalid>
 Section: net
 Priority: optional
-Depends: python3, ca-certificates, apt, libpcap0.8t64 | libpcap0.8, libncursesw6, libc6 (>= 2.34)
+Depends: python3, ca-certificates, apt, libpcap0.8t64 | libpcap0.8, libncursesw6, libc6 (>= 2.39)
 Description: Real-time IPv4 bandwidth monitor grouped by CIDR
  Linux libpcap monitor with ncursesw and independent capture thread.
 CONTROL

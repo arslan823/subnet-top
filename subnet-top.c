@@ -163,6 +163,15 @@ static void help(void) {
 }
 static void panel(int g, int y, int h, int w, double data[HIST][2][2], unsigned pos, unsigned count, double scale) {
     mvprintw(y, 0, "%s | TX green / RX cyan | %ds | %.1f Mbps", g ? "AGTS (51495 + 205471)" : "TurkmenTelecom (20661)", window_sec, scale);
+    double avg[2] = {0}, peak[2] = {0}, latest[2] = {0};
+    unsigned samples = count < (unsigned)window_sec ? count : (unsigned)window_sec;
+    for (unsigned i = 0; i < samples; i++) for (int d = 0; d < 2; d++) {
+        double v = data[(pos + HIST - 1 - i) % HIST][g][d];
+        avg[d] += v; if (v > peak[d]) peak[d] = v;
+        if (!i) latest[d] = v;
+    }
+    if (samples) { avg[0] /= samples; avg[1] /= samples; }
+    mvprintw(y + 1, 0, "TX %.2f avg %.2f peak %.2f | RX %.2f avg %.2f peak %.2f", latest[0], avg[0], peak[0], latest[1], avg[1], peak[1]);
     for (int x = 0; x < w; x++) {
         unsigned left = (unsigned)((uint64_t)x * window_sec / w), right = (unsigned)((uint64_t)(x + 1) * window_sec / w);
         if (right == left) right++;
@@ -174,8 +183,8 @@ static void panel(int g, int y, int h, int w, double data[HIST][2][2], unsigned 
             n++;
         }
         for (int d = 0; d < 2; d++) {
-            int height = n ? (int)(v[d] / n / scale * h + 0.5) : 0;
-            if (height > h) height = h;
+            int height = n ? (int)(v[d] / n / scale * (h - 1) + 0.5) : 0;
+            if (height > h - 1) height = h - 1;
             attron(COLOR_PAIR(d + 1));
             for (int z = 0; z < height; z++) mvaddch(y + h - z, x, d ? ACS_VLINE : ACS_CKBOARD);
             attroff(COLOR_PAIR(d + 1));
@@ -220,7 +229,11 @@ static void display(const char *iface, int limit, int ui) {
         for (unsigned i = 0; i < num && shown < (unsigned)limit && shown < (unsigned)(LINES - 7); i++) {
             struct entry *e = &rows[i]; if (hide_unknown && !e->route) continue;
             char label[128];
-            if (e->bits < 0) snprintf(label, sizeof label, "%s", provider(e->route));
+            if (e->bits < 0) {
+                if (!e->route) snprintf(label, sizeof label, "Other / unknown");
+                else if (e->net == 51495) snprintf(label, sizeof label, "AS51495+205471 AGTS");
+                else snprintf(label, sizeof label, "AS%u %s", e->net, provider(e->route));
+            }
             else { char ip[INET_ADDRSTRLEN]; struct in_addr a = {htonl(e->net)}; inet_ntop(AF_INET, &a, ip, sizeof ip); snprintf(label, sizeof label, "%s/%d %s", ip, e->bits, provider(e->route)); }
             int y = 3 + shown++; double *r = row_rates[e->index];
             mvprintw(y, 0, "%-24.24s %9.3f %9.3f %9.3f", label, r[0], r[1], r[2]);
@@ -230,6 +243,7 @@ static void display(const char *iface, int limit, int ui) {
     }
     mvprintw(LINES-3, 0, "TOTAL %.2f / %.2f / %.2f Mbps | drops %u (%.2f%%) ifdrops %u", total_rate[0], total_rate[1], total_rate[2], lost, recv ? lost * 100.0 / recv : 0, device_lost);
     mvprintw(LINES-2, 0, "[A] ASN [B] BGP [G] History [1/2/3] Sort [H] Help [Q] Quit");
+    mvprintw(1, 0, "Cumulative TX %.2f MB / RX %.2f MB | groups %u", total_tx / 1e6, total_rx / 1e6, num);
     if (omitted) mvprintw(1, 0, "Capacity reached: %llu ungrouped bytes", (unsigned long long)omitted);
     refresh();
 }
