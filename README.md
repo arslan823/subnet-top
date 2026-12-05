@@ -1,4 +1,4 @@
-# Subnet-Top v1.1.1
+# Subnet-Top v1.2.0
 
 Консольный монитор IPv4-трафика для Linux с агрегацией по CIDR-подсетям, сортировкой по TX/RX/Total и интерактивным выбором интерфейса. Аналог iftop для мониторинга сетей вместо отдельных IP-адресов.
 
@@ -7,9 +7,8 @@
 После успешной сборки GitHub Actions пакет доступен в [Releases](https://github.com/arslan823/subnet-top/releases).
 
 ```bash
-wget https://github.com/arslan823/subnet-top/releases/download/v1.1.1/subnet-top_1.1.1_amd64.deb
-sudo apt install -y ./subnet-top_1.1.1_amd64.deb
-sudo subnet-top-update-bgp
+wget https://github.com/arslan823/subnet-top/releases/download/v1.2.0/subnet-top_1.2.0_amd64.deb
+sudo apt install -y ./subnet-top_1.2.0_amd64.deb
 sudo subnet-top
 ```
 
@@ -81,7 +80,7 @@ sudo apt install -y git build-essential dpkg
 git clone https://github.com/arslan823/subnet-top.git
 cd subnet-top
 sh build.sh
-sudo apt install -y ./subnet-top_1.1.1_amd64.deb
+sudo apt install -y ./subnet-top_1.2.0_amd64.deb
 sudo subnet-top
 ```
 
@@ -98,8 +97,11 @@ TX группируется по адресу назначения исходя�
 ## Обновление BGP
 
 ```bash
-sudo subnet-top-update-bgp
 sudo subnet-top -i eth0
 ```
 
 База хранится в `/var/lib/subnet-top/bgp.tsv`. Обновляйте ежедневно при необходимости и перезапускайте монитор. При нескольких origin ASN выбирается маршрут с большим числом наблюдающих peers. Строки итогов и управления закреплены внизу терминала.
+
+## Встроенная база Туркменистана (1.2.0)
+
+Пакет содержит 28 IPv4-префиксов семи ASN в `/usr/share/subnet-top/turkmenistan.tsv`. На новой машине интернет для классификации не требуется. Если существует `/var/lib/subnet-top/bgp.tsv`, он имеет приоритет. По умолчанию группировка по ASN, сортировка по Total. A — ASN, B — BGP, P — сортировка по имени, U — скрыть неизвестные сети (итоги включают весь IPv4-трафик). База — снимок, не гарантия всех актуальных маршрутов. Источники: BGP Toolkit Hurricane Electric, bgp.tools, RIPE RIS и публичные данные об ASN. Полная база может быть загружена отдельно через subnet-top-update-bgp.
