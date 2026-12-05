@@ -75,6 +75,7 @@ static int domestic(uint32_t route) {
         default: return 0;
     }
 }
+#include "nat.h"
 static void advance(uint64_t sec) {
     if (sec <= epoch) return;
     /* Preserve idle periods as zero samples, even if the UI is slow. */
@@ -88,6 +89,31 @@ static void advance(uint64_t sec) {
     traffic_expire(&totals, epoch, sec);
     for (int g = 0; g < 2; g++) traffic_expire(&providers[g], epoch, sec);
     epoch = sec;
+}
+static void account(uint32_t ip, int out, unsigned len, uint64_t sec) {
+    unsigned slot = add(ip, out, len);
+    traffic_add(&totals, sec, out, len);
+    if (slot == N) return;
+    traffic_add(&traffic[slot], sec, out, len);
+    uint32_t route = tab[slot].route, asn = route ? bgp[route].asn : 0;
+    int g = asn == 20661 ? 0 : (asn == 51495 || asn == 205471) ? 1 : -1;
+    if (g >= 0) {
+        traffic_add(&providers[g], sec, out, len);
+        if (out >= 0 && sec < epoch && epoch - sec <= hn)
+            history[(hp + HIST - (epoch - sec)) % HIST][g][out ? 0 : 1] += len * 8.0 / 1e6;
+    }
+}
+#define PENDING 4096
+struct pending_nat { struct nat_key key; uint64_t sec; double until; unsigned len; int used; };
+static struct pending_nat pending[PENDING];
+static unsigned pending_next;
+static void pending_flush(int force) {
+    double t = now();
+    for (unsigned i = 0; i < PENDING; i++) if (pending[i].used) {
+        struct pending_nat *p = &pending[i]; uint32_t remote; int out;
+        if (nat_active && nat_get(&p->key, &remote, &out)) { account(remote, out, p->len, p->sec); p->used = 0; }
+        else if (force || t >= p->until || !nat_active) { account(0, -1, p->len, p->sec); p->used = 0; }
+    }
 }
 static void consume(const unsigned char *p, unsigned cap, unsigned len, int out) {
     if (forwarding && out) return; /* Never count the outgoing copy of transit. */
@@ -107,6 +133,11 @@ static void consume(const unsigned char *p, unsigned cap, unsigned len, int out)
         uint32_t src, dst; int prefix = 0;
         memcpy(&src, p + off + 12, 4); memcpy(&dst, p + off + 16, 4);
         src = ntohl(src); dst = ntohl(dst);
+        struct nat_key key = {.src=src, .dst=dst, .proto=p[off+9]};
+        unsigned frag = p[off+6] * 256u + p[off+7];
+        int ports = !(frag & 0x1fff) && cap >= off + ihl + 4 && iplen >= ihl + 4 && (key.proto == IPPROTO_TCP || key.proto == IPPROTO_UDP);
+        if (ports) { key.sport = p[off+ihl] * 256u + p[off+ihl+1]; key.dport = p[off+ihl+2] * 256u + p[off+ihl+3]; }
+        if (ports && nat_active && nat_get(&key, &ip, &out)) { account(ip, out, len, epoch); return; }
         uint32_t a = bgplook(src, &prefix), b = bgplook(dst, &prefix);
         /* A full RIS table also identifies the foreign server: prefer our
          * bundled Turkmenistan ASN set when exactly one endpoint belongs to it. */
@@ -122,14 +153,16 @@ static void consume(const unsigned char *p, unsigned cap, unsigned len, int out)
             if (bb == 205471) bb = 51495;
             ip = a && b && aa == bb && as_mode ? src : 0; out = -1;
         }
+        /* Replies can race the NEW event. Buffer only metadata for at most
+         * 250 ms, retaining the packet's original statistics second. */
+        if (out < 0 && ports && nat_active) {
+            struct pending_nat *v = &pending[pending_next];
+            if (v->used) account(0, -1, v->len, v->sec);
+            *v = (struct pending_nat){.key=key, .sec=epoch, .until=now()+0.25, .len=len, .used=1};
+            pending_next = (pending_next + 1) % PENDING; return;
+        }
     }
-    unsigned slot = add(ip, out, len);
-    traffic_add(&totals, epoch, out, len);
-    if (slot == N) return;
-    traffic_add(&traffic[slot], epoch, out, len);
-    uint32_t route = tab[slot].route, asn = route ? bgp[route].asn : 0;
-    int g = asn == 20661 ? 0 : (asn == 51495 || asn == 205471) ? 1 : -1;
-    if (g >= 0) traffic_add(&providers[g], epoch, out, len);
+    account(ip, out, len, epoch);
 }
 static void callback(unsigned char *unused, const struct pcap_pkthdr *h, const unsigned char *p) {
     (void)unused;
@@ -143,6 +176,7 @@ static void *capture_loop(void *unused) {
         poll(&p, fd >= 0 ? 1 : 0, 25);
         pthread_mutex_lock(&lock);
         advance(clock_sec());
+        pending_flush(0);
         int n = pcap_dispatch(capture, 512, callback, NULL);
         if (n == PCAP_ERROR) {
             snprintf(capture_error, sizeof capture_error, "%s", pcap_geterr(capture));
@@ -155,11 +189,14 @@ static void *capture_loop(void *unused) {
         while (n == 512 && atomic_load(&running)) {
             pthread_mutex_lock(&lock);
             advance(clock_sec());
+            static double next_flush;
+            if (now() >= next_flush) { pending_flush(0); next_flush = now() + 0.025; }
             n = pcap_dispatch(capture, 512, callback, NULL);
             if (n == PCAP_ERROR) { snprintf(capture_error, sizeof capture_error, "%s", pcap_geterr(capture)); atomic_store(&running, 0); }
             pthread_mutex_unlock(&lock);
         }
     }
+    pthread_mutex_lock(&lock); pending_flush(1); pthread_mutex_unlock(&lock);
     return NULL;
 }
 static int cmp(const void *a, const void *b) {
@@ -173,6 +210,7 @@ static void reset_stats(void) {
     nu = 0; tx = rx = overflow = 0;
     memset(&totals, 0, sizeof totals); memset(providers, 0, sizeof providers);
     memset(history, 0, sizeof history); hp = hn = 0;
+    memset(pending, 0, sizeof pending); pending_next = 0;
 }
 static char *choose(int list) {
     struct if_nameindex *all = if_nameindex();
@@ -186,7 +224,7 @@ static char *choose(int list) {
     char *name = strdup(all[number(s, 1, n)-1].if_name); if_freenameindex(all); return name;
 }
 static void help(void) {
-    puts("Subnet-Top 2.0.2\nUsage: subnet-top [-i IFACE] [-p 0..32] [-c FILE] [-f] [-t 1..60] [-n ROWS] [-l]\n"
+    puts("Subnet-Top 2.0.3\nUsage: subnet-top [-i IFACE] [-p 0..32] [-c FILE] [-f] [-t 1..60] [-n ROWS] [-l]\n"
          "A ASN, B BGP, C CIDR, +/- prefix, 1 Total, 2 TX, 3 RX, P provider, U unknown, G history, T period, S scale, H help, Q quit.\n"
          "--forwarding: one-arm router, count ingress once; TX toward / RX from known ASN endpoint.\n"
          "Default: Ethernet IPv4, TX/RX relative to interface MAC. Rates: completed 2/10/40 seconds, Mbps.\n"
@@ -224,10 +262,11 @@ static void panel(int g, int y, int h, int w, double data[HIST][2][2], unsigned 
 }
 static void display(const char *iface, int limit, int ui) {
     static double data[HIST][2][2];
-    unsigned count, pos, num, lost, recv, device_lost; uint64_t omitted, total_tx, total_rx, unresolved;
+    unsigned count, pos, num, lost, recv, device_lost, ct_overflows; uint64_t omitted, total_tx, total_rx, unresolved, ct_hits; int ct_active;
     double total_rate[3], tx_rate[3], rx_rate[3], unresolved_rate; const int windows[] = {2, 10, 40};
     pthread_mutex_lock(&lock);
-    advance(clock_sec()); num = nu;
+    advance(clock_sec()); pending_flush(0); num = nu;
+    ct_active = nat_active; ct_hits = nat_hits; ct_overflows = nat_overflows;
     for (unsigned i = 0; i < num; i++) {
         unsigned j = used[i]; rows[i] = tab[j]; rows[i].index = i;
         for (int k = 0; k < 3; k++) row_rates[i][k] = traffic_rate(&traffic[j], epoch, windows[k], sortmode == 1 ? 1 : sortmode == 2 ? 2 : 0);
@@ -245,10 +284,10 @@ static void display(const char *iface, int limit, int ui) {
     memcpy(data, history, sizeof data); count = hn; pos = hp;
     pthread_mutex_unlock(&lock);
     qsort(rows, num, sizeof *rows, cmp);
-    if (!ui) { printf("%s %s 2s %.3f 10s %.3f 40s %.3f Mbps TX-bytes %llu RX-bytes %llu unresolved-bytes %llu drops %u ifdrops %u overflow-bytes %llu\n", iface, forwarding ? "FORWARD-ONCE" : "INTERFACE", total_rate[0], total_rate[1], total_rate[2], (unsigned long long)total_tx, (unsigned long long)total_rx, (unsigned long long)unresolved, lost, device_lost, (unsigned long long)omitted); fflush(stdout); return; }
+    if (!ui) { printf("%s %s 2s %.3f 10s %.3f 40s %.3f Mbps TX-bytes %llu RX-bytes %llu unresolved-bytes %llu drops %u ifdrops %u overflow-bytes %llu conntrack %s nat-hits %llu cache-evictions %u\n", iface, forwarding ? "FORWARD-ONCE" : "INTERFACE", total_rate[0], total_rate[1], total_rate[2], (unsigned long long)total_tx, (unsigned long long)total_rx, (unsigned long long)unresolved, lost, device_lost, (unsigned long long)omitted, ct_active ? "on" : "off", (unsigned long long)ct_hits, ct_overflows); fflush(stdout); return; }
     erase();
     if (LINES < 12 || COLS < 60) { mvaddnstr(0, 0, "Resize terminal to at least 60x12; Q quits", COLS - 1); refresh(); return; }
-    mvprintw(0, 0, "SUBNET-TOP 2.0.2 | %s | %s | %s Mbps", iface, as_mode ? "ASN" : bgp_on ? "BGP" : custom ? "CIDR" : "fixed", sortmode == 1 ? "TX" : sortmode == 2 ? "RX" : "TOTAL");
+    mvprintw(0, 0, "SUBNET-TOP 2.0.3 | %s | %s | %s Mbps", iface, as_mode ? "ASN" : bgp_on ? "BGP" : custom ? "CIDR" : "fixed", sortmode == 1 ? "TX" : sortmode == 2 ? "RX" : "TOTAL");
     printw(" | %s", forwarding ? "FORWARD-ONCE" : "INTERFACE TX+RX");
     if (graph_mode) {
         double scale = 1; static const double fixed[] = {0, 100, 200, 500, 1000};
@@ -284,7 +323,7 @@ static void display(const char *iface, int limit, int ui) {
     mvprintw(LINES-4, 0, "%-14s %10.3f %10.3f %10.3f", "TX", tx_rate[0], tx_rate[1], tx_rate[2]);
     mvprintw(LINES-3, 0, "%-14s %10.3f %10.3f %10.3f", "TOTAL", total_rate[0], total_rate[1], total_rate[2]);
     char status[256];
-    snprintf(status, sizeof status, "drops %u (%.2f%%) ifdrops %u | unresolved 2s %.3f Mbps", lost, recv ? lost * 100.0 / recv : 0, device_lost, unresolved_rate);
+    snprintf(status, sizeof status, "drops %u (%.2f%%) ifdrops %u | unresolved 2s %.3f Mbps | CT %s hits %llu evictions %u", lost, recv ? lost * 100.0 / recv : 0, device_lost, unresolved_rate, ct_active ? "on" : "off", (unsigned long long)ct_hits, ct_overflows);
     mvaddnstr(LINES-2, 0, status, COLS - 1);
     mvaddnstr(LINES-1, 0, "[A] ASN [B] BGP [G] History [1/2/3] Sort [H] Help [Q] Quit", COLS - 1);
     if (omitted) mvprintw(1, 0, "Capacity reached: %llu ungrouped bytes", (unsigned long long)omitted);
@@ -334,17 +373,18 @@ int main(int argc, char **argv) {
         case 'F': forwarding = 1; break;
         case 'c': path = optarg; req = 1; break; case 'f': custom = bgp_on = as_mode = 0; break;
         case 't': interval = number(optarg, 1, 60); break; case 'n': limit = number(optarg, 1, 10000); break;
-        case 'l': choose(1); return 0; case 'v': puts("2.0.2"); return 0; case 'h': help(); return 0; default: help(); return 2;
+        case 'l': choose(1); return 0; case 'v': puts("2.0.3"); return 0; case 'h': help(); return 0; default: help(); return 2;
     }
     if (optind != argc) { help(); return 2; }
     if (!iface) iface = choose(0);
     load(path, req); qsort(rules, nr, sizeof *rules, rulecmp); bgpload();
     if (open_capture(iface) < 0) { if (capture) pcap_close(capture); return 1; }
+    if (forwarding) nat_start();
     signal(SIGINT, finish); signal(SIGTERM, finish); epoch = clock_sec();
     int ui = isatty(0) && isatty(1); setlocale(LC_ALL, "");
     if (ui) { initscr(); cbreak(); noecho(); curs_set(0); timeout(100); if (has_colors()) { start_color(); use_default_colors(); init_pair(1, COLOR_GREEN, -1); init_pair(2, COLOR_CYAN, -1); } }
     pthread_t thread; int rc = pthread_create(&thread, NULL, capture_loop, NULL);
-    if (rc) { if (ui) endwin(); fprintf(stderr, "pthread_create: %s\n", strerror(rc)); pcap_close(capture); return 1; }
+    if (rc) { if (ui) endwin(); fprintf(stderr, "pthread_create: %s\n", strerror(rc)); atomic_store(&running, 0); nat_close(); pcap_close(capture); return 1; }
     double next = 0; int helping = 0;
     while (!stop && atomic_load(&running)) {
         if (now() >= next && !helping) { display(iface, limit, ui); next = now() + interval; }
@@ -355,6 +395,7 @@ int main(int argc, char **argv) {
         } else { struct timespec delay = {0, 100000000}; nanosleep(&delay, NULL); }
     }
     atomic_store(&running, 0); pthread_join(thread, NULL);
+    nat_close();
     if (ui) endwin();
     pcap_close(capture);
     if (*capture_error) { fprintf(stderr, "Capture failed: %s\n", capture_error); return 1; }

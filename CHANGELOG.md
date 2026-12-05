@@ -1,3 +1,11 @@
+Subnet-Top 2.0.3
+
+- Restore original client ASN on DNAT+MASQUERADE replies using read-only kernel conntrack.
+- Initial connection dump, NEW/UPDATE/DESTROY events, bounded tuple cache and periodic resynchronization in a separate worker.
+- Briefly defer ambiguous TCP/UDP metadata to handle replies racing conntrack NEW events.
+- Expose CT availability, restored-packet hits and cache evictions without printing connection addresses.
+- Add one-arm UDP/443 DNAT+MASQUERADE tests with existing and new connections, port translation and asymmetric payloads.
+
 Subnet-Top 2.0.2
 
 - Remove the Cumulative line from the interactive display.

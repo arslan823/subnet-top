@@ -1,4 +1,4 @@
-# Subnet-Top 2.0.2
+# Subnet-Top 2.0.3
 
 Монитор IPv4-трафика для Linux: группировка по ASN, BGP-префиксам или CIDR, интерфейс ncursesw в стиле iftop и независимый поток захвата libpcap.
 
@@ -7,10 +7,10 @@
 Готовый DEB для Ubuntu 24.04 amd64 публикуется в [Releases](https://github.com/arslan823/subnet-top/releases) после успешных проверок CI:
 
 ```sh
-wget https://github.com/arslan823/subnet-top/releases/download/v2.0.2/subnet-top_2.0.2_amd64.deb
-wget https://github.com/arslan823/subnet-top/releases/download/v2.0.2/SHA256SUMS
+wget https://github.com/arslan823/subnet-top/releases/download/v2.0.3/subnet-top_2.0.3_amd64.deb
+wget https://github.com/arslan823/subnet-top/releases/download/v2.0.3/SHA256SUMS
 sha256sum -c SHA256SUMS
-sudo apt install ./subnet-top_2.0.2_amd64.deb
+sudo apt install ./subnet-top_2.0.3_amd64.deb
 sudo subnet-top
 ```
 
@@ -40,6 +40,14 @@ sudo subnet-top -i eth0 --forwarding
 
 `Other / unknown` скрыт по умолчанию. `U` возвращает строку; скрытие не меняет TOTAL. Внизу закреплена таблица RX / TX / TOTAL с колонками 2s / 10s / 40s (Mbps). Строка Cumulative удалена; unresolved за 2 секунды показан отдельно рядом с drops. Не используйте forwarding-режим для подсчёта полного трафика локальных приложений или как автоматический выбор WAN/LAN на маршрутизаторе с несколькими интерфейсами. Параметр `--forwarding` задаётся явно при каждом запуске.
 
+### DNAT + MASQUERADE
+
+Начиная с 2.0.3, `--forwarding` автоматически читает conntrack ядра через libnetfilter_conntrack. Ответ backend-сервера до обратной NAT-подстановки связывается с исходным клиентом: RX — от клиента, TX — к клиенту, ASN берётся по восстановленному адресу клиента. Правила iptables, сетевые параметры и сами соединения не изменяются.
+
+Текущие соединения загружаются при запуске. Отдельный поток принимает NEW/UPDATE/DESTROY и повторяет снимок каждые 30 секунд; поток захвата делает только ограниченный поиск в памяти. Неоднозначные TCP/UDP-пакеты могут ждать события до 250 ms (хранится только метаинформация, исходная секунда статистики сохраняется). Очередь ограничена 4096 пакетами, кэш — 262144 записями. Переполнение даёт unresolved или fallback, а не произвольное распределение по провайдерам.
+
+Для чтения conntrack нужен root или CAP_NET_ADMIN. В статусе отображаются `CT on/off`, `hits` и `evictions`. Если conntrack недоступен, приложение предупреждает об этом; ответный NAT-трафик может остаться unresolved. Поддерживаются IPv4 TCP/UDP и стандартная conntrack zone 0. Не первые IP-фрагменты и неподдерживаемые протоколы могут остаться unresolved; неизвестный ASN остаётся скрытым, но TX/RX по восстановленному клиенту учитываются. Адреса и содержимое соединений не печатаются в журнал.
+
 ## Отображение и управление
 
 | Клавиша | Действие |
@@ -65,7 +73,7 @@ libpcap получает буфер 64 MiB, snaplen 128, тайм-аут пак�
 
 Поддерживаются Ethernet IPv4 и VLAN/QinQ. TX определяется по MAC источника интерфейса, RX — остальные полученные кадры. Это направление относительно выбранного интерфейса, включая транзитный трафик маршрутизатора. Loopback, `any`, туннели, IPv6 и нестандартные схемы с несколькими исходящими MAC не поддерживаются. Учёт использует исходную длину Ethernet-кадра libpcap, без преамбулы/IFG; offload может менять наблюдаемые размеры пакетов.
 
-`drops` — накопленный `pcap_stats.ps_drop`, процент от `ps_recv`; `ifdrops` — отдельный счётчик драйвера. Семантика зависит от backend, а нулевые значения не доказывают отсутствие потерь вне захвата. Максимум 131071 групп, далее байты отражаются в `overflow-bytes`. Память счётчиков ограничена (около 150 MiB плюс BGP-база и libpcap). Производительность на гигабитной линии необходимо измерять на целевом сервере.
+`drops` — накопленный `pcap_stats.ps_drop`, процент от `ps_recv`; `ifdrops` — отдельный счётчик драйвера. Семантика зависит от backend, а нулевые значения не доказывают отсутствие потерь вне захвата. Максимум 131071 групп, далее байты отражаются в `overflow-bytes`. Память счётчиков ограничена (около 170 MiB плюс BGP-база и libpcap). Производительность на гигабитной линии необходимо измерять на целевом сервере.
 
 Документация libpcap: [capture API](https://github.com/the-tcpdump-group/libpcap/blob/master/pcap.3pcap.in), [nonblocking capture](https://github.com/the-tcpdump-group/libpcap/blob/master/pcap_setnonblock.3pcap).
 
@@ -83,18 +91,18 @@ sudo subnet-top-update-bgp
 
 При запуске от root launcher проверяет последнюю стабильную GitHub Release, версию, архитектуру, SHA256SUMS и метаданные DEB. Установка через apt-get подтягивает зависимости и сохраняет старый networks.conf. При сетевой ошибке запускается установленная версия. `--no-update` отключает проверку; справка, версия и список интерфейсов её не запускают. Контрольная сумма из того же Release проверяет целостность, но не является независимой цифровой подписью. Для доступа к сети действуют тайм-ауты загрузок. После установки запускается новый бинарник.
 
-Для первого перехода с 1.x используйте `sudo apt install ./subnet-top_2.0.2_amd64.deb`: старый launcher использовал dpkg и не устанавливал новые библиотечные зависимости. Если старый автообновлятор уже распаковал пакет без зависимостей, выполните `sudo apt --fix-broken install`.
+Для первого перехода с 1.x используйте `sudo apt install ./subnet-top_2.0.3_amd64.deb`: старый launcher использовал dpkg и не устанавливал новые библиотечные зависимости. Если старый автообновлятор уже распаковал пакет без зависимостей, выполните `sudo apt --fix-broken install`.
 
 ## Сборка и проверки
 
 ```sh
-sudo apt install build-essential pkg-config libpcap-dev libncurses-dev python3
+sudo apt install build-essential pkg-config libpcap-dev libncurses-dev libnetfilter-conntrack-dev python3
 sh tests/run.sh
 sh build.sh
-sudo apt install ./subnet-top_2.0.2_amd64.deb
+sudo apt install ./subnet-top_2.0.3_amd64.deb
 python3 tests/terminal.py
 ```
 
 Сборка динамическая с libpcap, ncursesw и pthread. `CC` позволяет выбрать компилятор; архитектуру DEB определяет dpkg. Публикуемый CI-пакет собирается на Ubuntu 24.04 amd64; совместимость с более старыми системами не заявлена.
 
-CI проверяет компиляцию с `-Wall -Wextra -Werror`, ASan/UBSan, скользящие окна и idle-expiry, IPv4/VLAN, longest-prefix match, объединение AGTS/CDMA, launcher и отклонение неверной checksum. После установки DEB проверяются синтетический veth-трафик, ncurses в PTY, клавиши, resize и выход без трафика. Тест veth требует sudo и создаёт только временные интерфейсы st-test/st-peer. Успешная сборка main публикует v2.0.2 с SHA256SUMS; существующий релиз не перезаписывается.
+CI проверяет компиляцию с `-Wall -Wextra -Werror`, ASan/UBSan, скользящие окна и idle-expiry, IPv4/VLAN, longest-prefix match, объединение AGTS/CDMA, launcher и отклонение неверной checksum. После установки DEB проверяются синтетический veth-трафик, ncurses в PTY, клавиши, resize и выход без трафика. Тест veth требует sudo и создаёт только временные интерфейсы st-test/st-peer. Успешная сборка main публикует v2.0.3 с SHA256SUMS; существующий релиз не перезаписывается.

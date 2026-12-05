@@ -65,6 +65,36 @@ int main(void) {
     assert(totals.total_rx == 128 && totals.total_unresolved == 64);
     frame(p, "95.85.100.1", 1); memcpy(p + 26, &foreign.s_addr, 4); consume(p, 64, 64, 0);
     assert(totals.total_tx == 128 && totals.total_unresolved == 64);
+    /* A DNAT + MASQUERADE reply contains neither original client address. */
+    reset_stats(); nat_active = 1;
+    struct nf_conntrack *ct = nfct_new(); assert(ct);
+    nfct_set_attr_u8(ct, ATTR_ORIG_L3PROTO, AF_INET);
+    nfct_set_attr_u8(ct, ATTR_ORIG_L4PROTO, IPPROTO_UDP);
+    nfct_set_attr_u32(ct, ATTR_ORIG_IPV4_SRC, htonl(0x5f556401));
+    nfct_set_attr_u32(ct, ATTR_ORIG_IPV4_DST, htonl(0x0a000001));
+    nfct_set_attr_u16(ct, ATTR_ORIG_PORT_SRC, htons(50000));
+    nfct_set_attr_u16(ct, ATTR_ORIG_PORT_DST, htons(443));
+    nfct_set_attr_u32(ct, ATTR_REPL_IPV4_SRC, htonl(0xc6336401));
+    nfct_set_attr_u32(ct, ATTR_REPL_IPV4_DST, htonl(0x0a000001));
+    nfct_set_attr_u16(ct, ATTR_REPL_PORT_SRC, htons(443));
+    nfct_set_attr_u16(ct, ATTR_REPL_PORT_DST, htons(30000));
+    nfct_set_attr_u32(ct, ATTR_STATUS, IPS_SRC_NAT | IPS_DST_NAT);
+    nfct_set_attr_u32(ct, ATTR_TIMEOUT, 120); nfct_set_attr_u32(ct, ATTR_ID, 123);
+    frame(p, "198.51.100.1", 0); p[23] = IPPROTO_UDP;
+    uint32_t gateway = htonl(0x0a000001); memcpy(p+30, &gateway, 4);
+    p[34] = 1; p[35] = 187; p[36] = 117; p[37] = 48; /* 443 -> 30000 */
+    consume(p, 64, 64, 0); /* Reply raced NEW: defer without losing its second. */
+    assert(!totals.total_tx && !totals.total_unresolved);
+    nat_callback(NFCT_T_NEW, ct, NULL); pending_flush(0);
+    assert(totals.total_tx == 64 && totals.total_unresolved == 0);
+    assert(providers[0].total_tx == 64 && nu == 1 && tab[used[0]].net == 20661);
+    consume(p, 64, 64, 0); assert(totals.total_tx == 128);
+    struct nat_key reply = {.src=0xc6336401, .dst=0x0a000001, .sport=443, .dport=30000, .proto=IPPROTO_UDP};
+    uint32_t remote; int dir;
+    assert(nat_get(&reply, &remote, &dir) && remote == 0x5f556401 && dir == 1);
+    nat_put(reply, remote, 1, 999, clock_sec()+100, 1); assert(nat_get(&reply, &remote, &dir));
+    nat_callback(NFCT_T_DESTROY, ct, NULL); assert(!nat_get(&reply, &remote, &dir));
+    nfct_destroy(ct); nat_active = 0;
     /* Verify actual curses cells: footer stays visible and has all directions. */
     setenv("TERM", "xterm-256color", 1);
     FILE *screen_in = tmpfile(), *screen_out = tmpfile(); assert(screen_in && screen_out);
