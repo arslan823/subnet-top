@@ -127,19 +127,38 @@ static void graph_panel(int g,int y,int h,int w,double scale){
     printf("\033[%d;1H\033[2K%s | Mbps | last %.0fs",y,label,duration);
     printf("\033[%d;1H\033[2K\033[92mTX %.1f avg %.1f max %.1f\033[0m",y+1,latest->rate[g][0],duration?sum[0]/duration:0,peak[0]);
     printf("\033[%d;1H\033[2K\033[96mRX %.1f avg %.1f max %.1f\033[0m",y+2,latest->rate[g][1],duration?sum[1]/duration:0,peak[1]);
-    int level[2][240];
-    for(int d=0;d<2;d++)for(int j=0;j<w;j++){double f=v[d][j]/scale;if(f>1)f=1;level[d][j]=weight[j]>0?(int)(f*(h-1)+0.5):-1;}
+    /* Four vertical dots per character and two horizontal subpixels. */
+    unsigned char dots[96][480]={{0}};
+    int pixels=h*4;
+    for(int d=0;d<2;d++){
+        int prev=-1;
+        for(int x=0;x<w*2;x++){
+            int j=x/2;
+            if(weight[j]<=0){prev=-1;continue;}
+            double f=v[d][j]/scale;if(f>1)f=1;
+            int pos=(int)(f*(pixels-1)+0.5);
+            int lo=prev<0||prev>pos?pos:prev,hi=prev<0||prev<pos?pos:prev;
+            for(int p=lo;p<=hi;p++)dots[pixels-1-p][x]|=(unsigned char)(1u<<d);
+            prev=pos;
+        }
+    }
+    static const unsigned braille[4][2]={{1,8},{2,16},{4,32},{64,128}};
     for(int row=0;row<h;row++){
-        int pos=h-1-row,grid=row==0||row==h-1||row==(h-1)/2||row==(h-1)/4||row==3*(h-1)/4;
+        int grid=row==0||row==h-1||row==(h-1)/2||row==(h-1)/4||row==3*(h-1)/4;
         printf("\033[%d;1H\033[2K",y+3+row);
-        if(grid)printf("%8.1f ",scale*pos/(h-1));else printf("         ");
+        if(grid)printf("%8.1f ",scale*(h-1-row)/(h-1));else printf("         ");
         printf("\033[90m|");
         int last=90;
-        for(int j=0;j<w;j++){int flags=0,vert=0;
-            for(int d=0;d<2;d++){int a=level[d][j];if(a<0)continue;int b=j&&level[d][j-1]>=0?level[d][j-1]:a;
-                int lo=a<b?a:b,hi=a>b?a:b;if(pos>=lo&&pos<=hi){flags|=1<<d;if(a!=b)vert=1;}}
-            int c=flags==3?93:flags==1?92:flags==2?96:90;if(c!=last){printf("\033[%dm",c);last=c;}
-            fputs(flags?(vert?"│":"━"):(grid?"─":" "),stdout);
+        for(int j=0;j<w;j++){
+            unsigned mask=0,flags=0;
+            for(int dy=0;dy<4;dy++)for(int dx=0;dx<2;dx++){
+                unsigned f=dots[row*4+dy][j*2+dx];
+                if(f){mask|=braille[dy][dx];flags|=f;}
+            }
+            int c=flags==3?93:flags==1?92:flags==2?96:90;
+            if(c!=last){printf("\033[%dm",c);last=c;}
+            if(mask){unsigned u=0x2800+mask;putchar((int)(0xe0|(u>>12)));putchar((int)(0x80|((u>>6)&63)));putchar((int)(0x80|(u&63)));}
+            else fputs(grid?"─":" ",stdout);
         }
         printf("\033[0m");
     }
