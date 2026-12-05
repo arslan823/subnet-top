@@ -213,7 +213,9 @@ static void display(const char *iface, int limit, int ui) {
         else mvprintw(2, 0, "History needs at least 13 rows");
     } else {
         mvprintw(2, 0, "%-24s %9s %9s %9s", "NETWORK / PROVIDER", "2s", "10s", "40s");
-        double maximum = num ? row_rates[rows[0].index][0] : 1; if (maximum < 0.001) maximum = 1;
+        double maximum = 0;
+        for (unsigned i = 0; i < num; i++) if (row_rates[i][0] > maximum) maximum = row_rates[i][0];
+        if (maximum < 0.001) maximum = 1;
         unsigned shown = 0;
         for (unsigned i = 0; i < num && shown < (unsigned)limit && shown < (unsigned)(LINES - 7); i++) {
             struct entry *e = &rows[i]; if (hide_unknown && !e->route) continue;

@@ -25,3 +25,21 @@ class LauncherTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Checksum mismatch"):
                 launcher.update()
             install.assert_not_called()
+
+    def test_valid_update(self):
+        release = b'{"tag_name":"v2.0.0","assets":[{"name":"subnet-top_2.0.0_amd64.deb"},{"name":"SHA256SUMS"}]}'
+        data = b"synthetic deb (metadata mocked)"
+        sums = (launcher.hashlib.sha256(data).hexdigest() + "  subnet-top_2.0.0_amd64.deb").encode()
+        with patch.object(launcher.subprocess, "check_output", side_effect=["1.4.0", "amd64", "subnet-top", "2.0.0", "amd64"]), patch.object(launcher, "request", side_effect=[release, sums, data]), patch.object(launcher.subprocess, "run") as install:
+            launcher.update()
+            install.assert_called_once()
+            self.assertEqual(install.call_args.args[0][0], "apt-get")
+
+    def test_wrong_package_rejected(self):
+        release = b'{"tag_name":"v2.0.0","assets":[{"name":"subnet-top_2.0.0_amd64.deb"},{"name":"SHA256SUMS"}]}'
+        data = b"wrong package"
+        sums = (launcher.hashlib.sha256(data).hexdigest() + "  subnet-top_2.0.0_amd64.deb").encode()
+        with patch.object(launcher.subprocess, "check_output", side_effect=["1.4.0", "amd64", "other-package"]), patch.object(launcher, "request", side_effect=[release, sums, data]), patch.object(launcher.subprocess, "run") as install:
+            with self.assertRaisesRegex(RuntimeError, "Unexpected package Package"):
+                launcher.update()
+            install.assert_not_called()
