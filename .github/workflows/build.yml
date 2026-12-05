@@ -13,22 +13,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: sh build.sh
-      - run: dpkg-deb --info subnet-top_1.2.0_amd64.deb
+      - run: dpkg-deb --info subnet-top_1.2.1_amd64.deb
       - run: |
-          dpkg-deb -x subnet-top_1.2.0_amd64.deb /tmp/subnet-top-test
+          dpkg-deb -x subnet-top_1.2.1_amd64.deb /tmp/subnet-top-test
           /tmp/subnet-top-test/usr/bin/subnet-top -h
           /tmp/subnet-top-test/usr/bin/subnet-top -l
       - uses: actions/upload-artifact@v4
         with:
           name: subnet-top-deb
           path: '*.deb'
-      - if: github.ref == 'refs/heads/main' || github.ref == 'refs/tags/v1.2.0'
+      - if: github.ref == 'refs/heads/main' || github.ref == 'refs/tags/v1.2.1'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sha256sum subnet-top_1.2.0_amd64.deb > SHA256SUMS
-          if gh release view v1.2.0 >/dev/null 2>&1; then
-            gh release upload v1.2.0 subnet-top_1.2.0_amd64.deb SHA256SUMS --clobber
+          sha256sum subnet-top_1.2.1_amd64.deb > SHA256SUMS
+          if gh release view v1.2.1 >/dev/null 2>&1; then
+            gh release upload v1.2.1 subnet-top_1.2.1_amd64.deb SHA256SUMS --clobber
           else
-            gh release create v1.2.0 subnet-top_1.2.0_amd64.deb SHA256SUMS --target "$GITHUB_SHA" --title "Subnet-Top v1.2.0" --notes "Bundled Turkmenistan IPv4 routes, ASN aggregation and provider sorting."
+            gh release create v1.2.1 subnet-top_1.2.1_amd64.deb SHA256SUMS --target "$GITHUB_SHA" --title "Subnet-Top v1.2.1" --notes "Bundled Turkmenistan IPv4 routes, ASN aggregation and provider sorting."
           fi
