@@ -186,7 +186,7 @@ static char *choose(int list) {
     char *name = strdup(all[number(s, 1, n)-1].if_name); if_freenameindex(all); return name;
 }
 static void help(void) {
-    puts("Subnet-Top 2.0.1\nUsage: subnet-top [-i IFACE] [-p 0..32] [-c FILE] [-f] [-t 1..60] [-n ROWS] [-l]\n"
+    puts("Subnet-Top 2.0.2\nUsage: subnet-top [-i IFACE] [-p 0..32] [-c FILE] [-f] [-t 1..60] [-n ROWS] [-l]\n"
          "A ASN, B BGP, C CIDR, +/- prefix, 1 Total, 2 TX, 3 RX, P provider, U unknown, G history, T period, S scale, H help, Q quit.\n"
          "--forwarding: one-arm router, count ingress once; TX toward / RX from known ASN endpoint.\n"
          "Default: Ethernet IPv4, TX/RX relative to interface MAC. Rates: completed 2/10/40 seconds, Mbps.\n"
@@ -225,7 +225,7 @@ static void panel(int g, int y, int h, int w, double data[HIST][2][2], unsigned 
 static void display(const char *iface, int limit, int ui) {
     static double data[HIST][2][2];
     unsigned count, pos, num, lost, recv, device_lost; uint64_t omitted, total_tx, total_rx, unresolved;
-    double total_rate[3], tx_rate, rx_rate, unresolved_rate; const int windows[] = {2, 10, 40};
+    double total_rate[3], tx_rate[3], rx_rate[3], unresolved_rate; const int windows[] = {2, 10, 40};
     pthread_mutex_lock(&lock);
     advance(clock_sec()); num = nu;
     for (unsigned i = 0; i < num; i++) {
@@ -236,32 +236,35 @@ static void display(const char *iface, int limit, int ui) {
     for (int k = 0; k < 3; k++) total_rate[k] = traffic_rate(&totals, epoch, windows[k], 0);
     total_tx = totals.total_tx; total_rx = totals.total_rx;
     unresolved = totals.total_unresolved;
-    tx_rate = traffic_rate(&totals, epoch, 2, 1); rx_rate = traffic_rate(&totals, epoch, 2, 2);
-    unresolved_rate = total_rate[0] - tx_rate - rx_rate;
+    for (int k = 0; k < 3; k++) {
+        tx_rate[k] = traffic_rate(&totals, epoch, windows[k], 1);
+        rx_rate[k] = traffic_rate(&totals, epoch, windows[k], 2);
+    }
+    unresolved_rate = total_rate[0] - tx_rate[0] - rx_rate[0];
     lost = drops; recv = received; device_lost = ifdrops; omitted = overflow;
     memcpy(data, history, sizeof data); count = hn; pos = hp;
     pthread_mutex_unlock(&lock);
     qsort(rows, num, sizeof *rows, cmp);
     if (!ui) { printf("%s %s 2s %.3f 10s %.3f 40s %.3f Mbps TX-bytes %llu RX-bytes %llu unresolved-bytes %llu drops %u ifdrops %u overflow-bytes %llu\n", iface, forwarding ? "FORWARD-ONCE" : "INTERFACE", total_rate[0], total_rate[1], total_rate[2], (unsigned long long)total_tx, (unsigned long long)total_rx, (unsigned long long)unresolved, lost, device_lost, (unsigned long long)omitted); fflush(stdout); return; }
     erase();
-    if (LINES < 8 || COLS < 60) { mvaddnstr(0, 0, "Resize terminal to at least 60x8; Q quits", COLS - 1); refresh(); return; }
-    mvprintw(0, 0, "SUBNET-TOP 2.0.1 | %s | %s | %s Mbps", iface, as_mode ? "ASN" : bgp_on ? "BGP" : custom ? "CIDR" : "fixed", sortmode == 1 ? "TX" : sortmode == 2 ? "RX" : "TOTAL");
+    if (LINES < 12 || COLS < 60) { mvaddnstr(0, 0, "Resize terminal to at least 60x12; Q quits", COLS - 1); refresh(); return; }
+    mvprintw(0, 0, "SUBNET-TOP 2.0.2 | %s | %s | %s Mbps", iface, as_mode ? "ASN" : bgp_on ? "BGP" : custom ? "CIDR" : "fixed", sortmode == 1 ? "TX" : sortmode == 2 ? "RX" : "TOTAL");
     printw(" | %s", forwarding ? "FORWARD-ONCE" : "INTERFACE TX+RX");
     if (graph_mode) {
         double scale = 1; static const double fixed[] = {0, 100, 200, 500, 1000};
         for (unsigned i = 0; i < count && i < (unsigned)window_sec; i++) for (int g = 0; g < 2; g++) for (int d = 0; d < 2; d++)
             if (data[(pos + HIST - 1 - i) % HIST][g][d] > scale) scale = data[(pos + HIST - 1 - i) % HIST][g][d];
         if (scale_mode) scale = fixed[scale_mode];
-        int h = (LINES - 9) / 2;
+        int h = (LINES - 12) / 2;
         if (h >= 2) { panel(0, 2, h, COLS - 1, data, pos, count, scale); panel(1, h + 4, h, COLS - 1, data, pos, count, scale); }
-        else mvprintw(2, 0, "History needs at least 13 rows");
+        else mvprintw(2, 0, "History needs at least 16 rows");
     } else {
         mvprintw(2, 0, "%-24s %9s %9s %9s", "NETWORK / PROVIDER", "2s", "10s", "40s");
         double maximum = 0;
         for (unsigned i = 0; i < num; i++) if ((!hide_unknown || rows[i].route) && row_rates[rows[i].index][0] > maximum) maximum = row_rates[rows[i].index][0];
         if (maximum < 0.001) maximum = 1;
         unsigned shown = 0;
-        for (unsigned i = 0; i < num && shown < (unsigned)limit && shown < (unsigned)(LINES - 7); i++) {
+        for (unsigned i = 0; i < num && shown < (unsigned)limit && shown < (unsigned)(LINES - 9); i++) {
             struct entry *e = &rows[i]; if (hide_unknown && !e->route) continue;
             char label[128];
             if (e->bits < 0) {
@@ -276,11 +279,14 @@ static void display(const char *iface, int limit, int ui) {
             attron(COLOR_PAIR(1)); for (int x = 0; x < bar; x++) mvaddch(y, 58 + x, ACS_CKBOARD); attroff(COLOR_PAIR(1));
         }
     }
-    mvprintw(LINES-3, 0, "TOTAL %.2f / %.2f / %.2f Mbps | drops %u (%.2f%%) ifdrops %u", total_rate[0], total_rate[1], total_rate[2], lost, recv ? lost * 100.0 / recv : 0, device_lost);
-    mvprintw(LINES-1, 0, "2s: TX %.2f RX %.2f unresolved %.2f Mbps", tx_rate, rx_rate, unresolved_rate);
-    mvprintw(LINES-2, 0, "[A] ASN [B] BGP [G] History [1/2/3] Sort [H] Help [Q] Quit");
-    mvprintw(1, 0, "Cumulative TX %.2f MB / RX %.2f MB | groups %u", total_tx / 1e6, total_rx / 1e6, num);
-    if (unresolved) printw(" | unresolved %.2f MB", unresolved / 1e6);
+    mvprintw(LINES-6, 0, "%-14s %10s %10s %10s", "BANDWIDTH Mbps", "2s", "10s", "40s");
+    mvprintw(LINES-5, 0, "%-14s %10.3f %10.3f %10.3f", "RX", rx_rate[0], rx_rate[1], rx_rate[2]);
+    mvprintw(LINES-4, 0, "%-14s %10.3f %10.3f %10.3f", "TX", tx_rate[0], tx_rate[1], tx_rate[2]);
+    mvprintw(LINES-3, 0, "%-14s %10.3f %10.3f %10.3f", "TOTAL", total_rate[0], total_rate[1], total_rate[2]);
+    char status[256];
+    snprintf(status, sizeof status, "drops %u (%.2f%%) ifdrops %u | unresolved 2s %.3f Mbps", lost, recv ? lost * 100.0 / recv : 0, device_lost, unresolved_rate);
+    mvaddnstr(LINES-2, 0, status, COLS - 1);
+    mvaddnstr(LINES-1, 0, "[A] ASN [B] BGP [G] History [1/2/3] Sort [H] Help [Q] Quit", COLS - 1);
     if (omitted) mvprintw(1, 0, "Capacity reached: %llu ungrouped bytes", (unsigned long long)omitted);
     refresh();
 }
@@ -328,7 +334,7 @@ int main(int argc, char **argv) {
         case 'F': forwarding = 1; break;
         case 'c': path = optarg; req = 1; break; case 'f': custom = bgp_on = as_mode = 0; break;
         case 't': interval = number(optarg, 1, 60); break; case 'n': limit = number(optarg, 1, 10000); break;
-        case 'l': choose(1); return 0; case 'v': puts("2.0.1"); return 0; case 'h': help(); return 0; default: help(); return 2;
+        case 'l': choose(1); return 0; case 'v': puts("2.0.2"); return 0; case 'h': help(); return 0; default: help(); return 2;
     }
     if (optind != argc) { help(); return 2; }
     if (!iface) iface = choose(0);

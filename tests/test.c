@@ -65,6 +65,24 @@ int main(void) {
     assert(totals.total_rx == 128 && totals.total_unresolved == 64);
     frame(p, "95.85.100.1", 1); memcpy(p + 26, &foreign.s_addr, 4); consume(p, 64, 64, 0);
     assert(totals.total_tx == 128 && totals.total_unresolved == 64);
-    puts("statistics, parser, VLAN, longest-prefix, merger, idle expiry: PASS");
+    /* Verify actual curses cells: footer stays visible and has all directions. */
+    setenv("TERM", "xterm-256color", 1);
+    FILE *screen_in = tmpfile(), *screen_out = tmpfile(); assert(screen_in && screen_out);
+    SCREEN *screen = newterm(NULL, screen_out, screen_in); assert(screen);
+    const int heights[] = {12, 30, 80};
+    for (unsigned i = 0; i < sizeof heights / sizeof heights[0]; i++) {
+        assert(resizeterm(heights[i], 120) == OK);
+        for (int graph = 0; graph < 2; graph++) {
+            graph_mode = graph; display("eth0", 100, 1);
+            char text[121];
+            mvinnstr(LINES-6, 0, text, 120); assert(strstr(text, "BANDWIDTH Mbps"));
+            mvinnstr(LINES-5, 0, text, 120); assert(!strncmp(text, "RX", 2));
+            mvinnstr(LINES-4, 0, text, 120); assert(!strncmp(text, "TX", 2));
+            mvinnstr(LINES-3, 0, text, 120); assert(!strncmp(text, "TOTAL", 5));
+            mvinnstr(1, 0, text, 120); assert(!strstr(text, "Cumulative"));
+        }
+    }
+    endwin(); delscreen(screen); fclose(screen_in); fclose(screen_out);
+    puts("statistics, parser, VLAN, longest-prefix, merger, idle expiry, curses footer: PASS");
     return 0;
 }

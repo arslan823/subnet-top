@@ -1,3 +1,9 @@
+Subnet-Top 2.0.2
+
+- Remove the Cumulative line from the interactive display.
+- Pin separate RX, TX and TOTAL rows at the bottom, each with 2/10/40 second Mbps rates.
+- Reserve footer space in both table and history views; verify curses cells at multiple terminal heights.
+
 Subnet-Top 2.0.1
 
 - Add --forwarding for one-arm routers: capture ingress only, count each forwarded packet once.

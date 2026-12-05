@@ -15,7 +15,7 @@ install -m 644 networks.conf "$root/etc/subnet-top/networks.conf"
 install -m 644 README.md "$root/usr/share/doc/subnet-top/README.md"
 cat > "$root/DEBIAN/control" <<CONTROL
 Package: subnet-top
-Version: 2.0.1
+Version: 2.0.2
 Architecture: $arch
 Maintainer: Subnet Top contributors <maintainer@example.invalid>
 Section: net
@@ -25,4 +25,4 @@ Description: Real-time IPv4 bandwidth monitor grouped by CIDR
  Linux libpcap monitor with ncursesw and independent capture thread.
 CONTROL
 printf '/etc/subnet-top/networks.conf\n' > "$root/DEBIAN/conffiles"
-dpkg-deb --root-owner-group --build "$root" "subnet-top_2.0.1_${arch}.deb"
+dpkg-deb --root-owner-group --build "$root" "subnet-top_2.0.2_${arch}.deb"

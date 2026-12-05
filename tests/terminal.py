@@ -54,7 +54,8 @@ for iface,out in [('st-peer',False),('st-test',True)]:
     fcntl.ioctl(master, 0x5414, struct.pack("HHHH", 8, 60, 0, 0)); process.send_signal(signal.SIGWINCH); drain(.3)
     os.write(master, b"q"); drain(.3)
     assert process.wait(timeout=5) == 0, output[-2000:]
-    assert b"SUBNET-TOP 2.0.1" in output and b"AGTS" in output, output[-2000:]
+    assert b"SUBNET-TOP 2.0.2" in output and b"AGTS" in output, output[-2000:]
+    assert b"Cumulative" not in output and b"BANDWIDTH Mbps" in output, output[-2000:]
     print("veth traffic, ncurses PTY, keys, resize, clean shutdown: PASS")
 finally:
     if "monitor" in globals() and monitor.poll() is None:
