@@ -12,23 +12,24 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - run: python3 -m py_compile launcher.py update-bgp.py
       - run: sh build.sh
-      - run: dpkg-deb --info subnet-top_1.3.0_amd64.deb
+      - run: dpkg-deb --info subnet-top_1.3.1_amd64.deb
       - run: |
-          dpkg-deb -x subnet-top_1.3.0_amd64.deb /tmp/subnet-top-test
-          /tmp/subnet-top-test/usr/bin/subnet-top -h
-          /tmp/subnet-top-test/usr/bin/subnet-top -l
+          dpkg-deb -x subnet-top_1.3.1_amd64.deb /tmp/subnet-top-test
+          /tmp/subnet-top-test/usr/lib/subnet-top/subnet-top-bin -h
+          /tmp/subnet-top-test/usr/lib/subnet-top/subnet-top-bin -l
       - uses: actions/upload-artifact@v4
         with:
           name: subnet-top-deb
           path: '*.deb'
-      - if: github.ref == 'refs/heads/main' || github.ref == 'refs/tags/v1.3.0'
+      - if: github.ref == 'refs/heads/main' || github.ref == 'refs/tags/v1.3.1'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sha256sum subnet-top_1.3.0_amd64.deb > SHA256SUMS
-          if gh release view v1.3.0 >/dev/null 2>&1; then
-            gh release upload v1.3.0 subnet-top_1.3.0_amd64.deb SHA256SUMS --clobber
+          sha256sum subnet-top_1.3.1_amd64.deb > SHA256SUMS
+          if gh release view v1.3.1 >/dev/null 2>&1; then
+            gh release upload v1.3.1 subnet-top_1.3.1_amd64.deb SHA256SUMS --clobber
           else
-            gh release create v1.3.0 subnet-top_1.3.0_amd64.deb SHA256SUMS --target "$GITHUB_SHA" --title "Subnet-Top v1.3.0" --notes "Live provider TX/RX graphs and selectable history."
+            gh release create v1.3.1 subnet-top_1.3.1_amd64.deb SHA256SUMS --target "$GITHUB_SHA" --title "Subnet-Top v1.3.1" --notes "Improved graphs and automatic release updates."
           fi
