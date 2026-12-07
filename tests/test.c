@@ -3,12 +3,21 @@
 #undef main
 #include <assert.h>
 #include <math.h>
+static int fixture_iface(const char *name) { return !strcmp(name, "eth0") || !strcmp(name, "eth1"); }
 static void frame(unsigned char *p, const char *remote, int out) {
     memset(p, 0, 68); p[12] = 8; p[14] = 0x45; p[17] = 50;
     struct in_addr a; assert(inet_pton(AF_INET, remote, &a) == 1);
     memcpy(p + (out ? 30 : 26), &a.s_addr, 4);
 }
 int main(void) {
+    FILE *routes = tmpfile(); assert(routes);
+    fputs("Iface Destination Gateway Flags RefCnt Use Metric Mask\n"
+          "eth0 00000000 0100000A 0003 0 0 100 00000000\n"
+          "eth1 00000000 0100000A 0003 0 0 10 00000000\n"
+          "lo 00000000 00000000 0001 0 0 0 00000000\n"
+          "eth0 00000000 0100000A 0203 0 0 0 00000000\n", routes);
+    rewind(routes); char selected[IFNAMSIZ];
+    assert(auto_route(routes, selected, fixture_iface) && !strcmp(selected, "eth1")); fclose(routes);
     struct traffic s = {0}; traffic_add(&s, 100, 1, 1000000);
     assert(fabs(traffic_rate(&s, 101, 2, 1) - 4.0) < 1e-9);
     assert(fabs(traffic_rate(&s, 101, 10, 0) - 0.8) < 1e-9);
@@ -80,6 +89,15 @@ int main(void) {
     nfct_set_attr_u16(ct, ATTR_REPL_PORT_DST, htons(30000));
     nfct_set_attr_u32(ct, ATTR_STATUS, IPS_SRC_NAT | IPS_DST_NAT);
     nfct_set_attr_u32(ct, ATTR_TIMEOUT, 120); nfct_set_attr_u32(ct, ATTR_ID, 123);
+    auto_candidate = 1; auto_nlocal = 1; auto_local[0] = 0x0a000001;
+    atomic_store(&auto_request, 0); nat_callback(NFCT_T_NEW, ct, NULL);
+    assert(atomic_load(&auto_request));
+    /* Local application traffic must not be mistaken for forwarded traffic. */
+    atomic_store(&auto_request, 0);
+    nfct_set_attr_u32(ct, ATTR_ORIG_IPV4_SRC, htonl(0x0a000001));
+    nat_callback(NFCT_T_NEW, ct, NULL); assert(!atomic_load(&auto_request));
+    nfct_set_attr_u32(ct, ATTR_ORIG_IPV4_SRC, htonl(0x5f556401));
+    memset(nat_cache, 0, sizeof nat_cache); auto_candidate = 0;
     frame(p, "198.51.100.1", 0); p[23] = IPPROTO_UDP;
     uint32_t gateway = htonl(0x0a000001); memcpy(p+30, &gateway, 4);
     p[34] = 1; p[35] = 187; p[36] = 117; p[37] = 48; /* 443 -> 30000 */

@@ -60,6 +60,7 @@ static char capture_error[PCAP_ERRBUF_SIZE];
 static pcap_t *capture;
 static unsigned char local_mac[6];
 static int forwarding;
+#include "autodetect.h"
 static unsigned drops, received, ifdrops;
 static double row_rates[N][3];
 #define HIST 900
@@ -76,6 +77,15 @@ static int domestic(uint32_t route) {
     }
 }
 #include "nat.h"
+static void reset_stats(void);
+static void auto_switch(void) {
+    if (!auto_mode || forwarding || !atomic_load(&auto_request)) return;
+    if (pcap_setdirection(capture, PCAP_D_IN) < 0) {
+        snprintf(capture_error, sizeof capture_error, "Automatic ingress capture: %s", pcap_geterr(capture));
+        atomic_store(&running, 0); return;
+    }
+    forwarding = 1; reset_stats();
+}
 static void advance(uint64_t sec) {
     if (sec <= epoch) return;
     /* Preserve idle periods as zero samples, even if the UI is slow. */
@@ -136,6 +146,10 @@ static void consume(const unsigned char *p, unsigned cap, unsigned len, int out)
     unsigned iplen = p[off+2] * 256u + p[off+3];
     if (iplen < ihl || len < off + iplen) return;
     uint32_t ip; memcpy(&ip, p + off + (out ? 16 : 12), 4); ip = ntohl(ip);
+    if (auto_candidate && !forwarding && out) {
+        uint32_t src, dst; memcpy(&src, p+off+12, 4); memcpy(&dst, p+off+16, 4);
+        if (auto_remote(ntohl(src)) && auto_remote(ntohl(dst))) atomic_store(&auto_request, 1);
+    }
     if (forwarding) {
         uint32_t src, dst; int prefix = 0;
         memcpy(&src, p + off + 12, 4); memcpy(&dst, p + off + 16, 4);
@@ -182,6 +196,7 @@ static void *capture_loop(void *unused) {
         struct pollfd p = {fd, POLLIN, 0};
         poll(&p, fd >= 0 ? 1 : 0, 25);
         pthread_mutex_lock(&lock);
+        auto_switch();
         advance(clock_sec());
         pending_flush(0);
         int n = pcap_dispatch(capture, 512, callback, NULL);
@@ -195,6 +210,7 @@ static void *capture_loop(void *unused) {
         /* Drain ready batches without an artificial 25 ms delay under load. */
         while (n == 512 && atomic_load(&running)) {
             pthread_mutex_lock(&lock);
+            auto_switch();
             advance(clock_sec());
             static double next_flush;
             if (now() >= next_flush) { pending_flush(0); next_flush = now() + 0.025; }
@@ -231,9 +247,10 @@ static char *choose(int list) {
     char *name = strdup(all[number(s, 1, n)-1].if_name); if_freenameindex(all); return name;
 }
 static void help(void) {
-    puts("Subnet-Top 2.0.3\nUsage: subnet-top [-i IFACE] [-p 0..32] [-c FILE] [-f] [-t 1..60] [-n ROWS] [-l]\n"
+    puts("Subnet-Top 2.0.4\nUsage: subnet-top [-i IFACE] [-p 0..32] [-c FILE] [-f] [-t 1..60] [-n ROWS] [-l]\n"
          "A ASN, B BGP, C CIDR, +/- prefix, 1 Total, 2 TX, 3 RX, P provider, U unknown, G history, T period, S scale, H help, Q quit.\n"
-         "--forwarding: one-arm router, count ingress once; TX toward / RX from known ASN endpoint.\n"
+         "No -i: main default-route Ethernet interface (or sole IPv4 Ethernet). Auto-detect one-arm forwarding.\n"
+         "--forwarding: force ingress once. --interface-mode: force interface TX+RX. -i IFACE: override interface.\n"
          "Default: Ethernet IPv4, TX/RX relative to interface MAC. Rates: completed 2/10/40 seconds, Mbps.\n"
          "-t UI refresh seconds (capture independent), -f fixed prefix, -l interfaces. --no-update handled by launcher.");
 }
@@ -269,11 +286,12 @@ static void panel(int g, int y, int h, int w, double data[HIST][2][2], unsigned 
 }
 static void display(const char *iface, int limit, int ui) {
     static double data[HIST][2][2];
-    unsigned count, pos, num, lost, recv, device_lost, ct_overflows; uint64_t omitted, total_tx, total_rx, unresolved, ct_hits, provider_bytes[2][2]; int ct_active;
+    unsigned count, pos, num, lost, recv, device_lost, ct_overflows; uint64_t omitted, total_tx, total_rx, unresolved, ct_hits, provider_bytes[2][2]; int ct_active, view_forwarding;
     double total_rate[3], tx_rate[3], rx_rate[3], unresolved_rate; const int windows[] = {2, 10, 40};
     pthread_mutex_lock(&lock);
     advance(clock_sec()); pending_flush(0); num = nu;
     ct_active = nat_active; ct_hits = nat_hits; ct_overflows = nat_overflows;
+    view_forwarding = forwarding;
     for (int g = 0; g < 2; g++) { provider_bytes[g][0] = providers[g].total_tx; provider_bytes[g][1] = providers[g].total_rx; }
     for (unsigned i = 0; i < num; i++) {
         unsigned j = used[i]; rows[i] = tab[j]; rows[i].index = i;
@@ -292,11 +310,11 @@ static void display(const char *iface, int limit, int ui) {
     memcpy(data, history, sizeof data); count = hn; pos = hp;
     pthread_mutex_unlock(&lock);
     qsort(rows, num, sizeof *rows, cmp);
-    if (!ui) { printf("%s %s 2s %.3f 10s %.3f 40s %.3f Mbps TX-bytes %llu RX-bytes %llu unresolved-bytes %llu drops %u ifdrops %u overflow-bytes %llu conntrack %s nat-hits %llu cache-evictions %u TT-TX %llu TT-RX %llu AGTS-TX %llu AGTS-RX %llu\n", iface, forwarding ? "FORWARD-ONCE" : "INTERFACE", total_rate[0], total_rate[1], total_rate[2], (unsigned long long)total_tx, (unsigned long long)total_rx, (unsigned long long)unresolved, lost, device_lost, (unsigned long long)omitted, ct_active ? "on" : "off", (unsigned long long)ct_hits, ct_overflows, (unsigned long long)provider_bytes[0][0], (unsigned long long)provider_bytes[0][1], (unsigned long long)provider_bytes[1][0], (unsigned long long)provider_bytes[1][1]); fflush(stdout); return; }
+    if (!ui) { printf("%s %s 2s %.3f 10s %.3f 40s %.3f Mbps TX-bytes %llu RX-bytes %llu unresolved-bytes %llu drops %u ifdrops %u overflow-bytes %llu conntrack %s nat-hits %llu cache-evictions %u TT-TX %llu TT-RX %llu AGTS-TX %llu AGTS-RX %llu\n", iface, view_forwarding ? "FORWARD-ONCE" : "INTERFACE", total_rate[0], total_rate[1], total_rate[2], (unsigned long long)total_tx, (unsigned long long)total_rx, (unsigned long long)unresolved, lost, device_lost, (unsigned long long)omitted, ct_active ? "on" : "off", (unsigned long long)ct_hits, ct_overflows, (unsigned long long)provider_bytes[0][0], (unsigned long long)provider_bytes[0][1], (unsigned long long)provider_bytes[1][0], (unsigned long long)provider_bytes[1][1]); fflush(stdout); return; }
     erase();
     if (LINES < 12 || COLS < 60) { mvaddnstr(0, 0, "Resize terminal to at least 60x12; Q quits", COLS - 1); refresh(); return; }
-    mvprintw(0, 0, "SUBNET-TOP 2.0.3 | %s | %s | %s Mbps", iface, as_mode ? "ASN" : bgp_on ? "BGP" : custom ? "CIDR" : "fixed", sortmode == 1 ? "TX" : sortmode == 2 ? "RX" : "TOTAL");
-    printw(" | %s", forwarding ? "FORWARD-ONCE" : "INTERFACE TX+RX");
+    mvprintw(0, 0, "SUBNET-TOP 2.0.4 | %s | %s | %s Mbps", iface, as_mode ? "ASN" : bgp_on ? "BGP" : custom ? "CIDR" : "fixed", sortmode == 1 ? "TX" : sortmode == 2 ? "RX" : "TOTAL");
+    printw(" | %s%s", view_forwarding ? "FORWARD-ONCE" : "INTERFACE TX+RX", auto_mode ? " AUTO" : "");
     if (graph_mode) {
         double scale = 1; static const double fixed[] = {0, 100, 200, 500, 1000};
         for (unsigned i = 0; i < count && i < (unsigned)window_sec; i++) for (int g = 0; g < 2; g++) for (int d = 0; d < 2; d++)
@@ -374,20 +392,24 @@ static int open_capture(const char *iface) {
     memcpy(local_mac, req.ifr_hwaddr.sa_data, 6); return 0;
 }
 int main(int argc, char **argv) {
-    char *iface = NULL, *path = "/etc/subnet-top/networks.conf"; int req = 0, interval = 1, limit = 30, opt;
-    static const struct option opts[] = {{"help", 0, NULL, 'h'}, {"version", 0, NULL, 'v'}, {"forwarding", 0, NULL, 'F'}, {NULL, 0, NULL, 0}};
+    char *iface = NULL, *path = "/etc/subnet-top/networks.conf"; int req = 0, interval = 1, limit = 30, opt, override = -1;
+    static const struct option opts[] = {{"help", 0, NULL, 'h'}, {"version", 0, NULL, 'v'}, {"forwarding", 0, NULL, 'F'}, {"interface-mode", 0, NULL, 'I'}, {NULL, 0, NULL, 0}};
     while ((opt = getopt_long(argc, argv, "i:p:c:ft:n:lhv", opts, NULL)) != -1) switch (opt) {
         case 'i': iface = optarg; break; case 'p': bits = number(optarg, 0, 32); break;
-        case 'F': forwarding = 1; break;
+        case 'F': override = 1; break; case 'I': override = 0; break;
         case 'c': path = optarg; req = 1; break; case 'f': custom = bgp_on = as_mode = 0; break;
         case 't': interval = number(optarg, 1, 60); break; case 'n': limit = number(optarg, 1, 10000); break;
-        case 'l': choose(1); return 0; case 'v': puts("2.0.3"); return 0; case 'h': help(); return 0; default: help(); return 2;
+        case 'l': choose(1); return 0; case 'v': puts("2.0.4"); return 0; case 'h': help(); return 0; default: help(); return 2;
     }
     if (optind != argc) { help(); return 2; }
-    if (!iface) iface = choose(0);
+    if (!iface) iface = auto_interface();
+    if (!iface) { fprintf(stderr, "Cannot determine the primary Ethernet interface; use -i IFACE (-l lists interfaces)\n"); return 2; }
+    auto_mode = override < 0; forwarding = override > 0; auto_topology(iface);
     load(path, req); qsort(rules, nr, sizeof *rules, rulecmp); bgpload();
-    if (open_capture(iface) < 0) { if (capture) pcap_close(capture); return 1; }
-    if (forwarding) nat_start();
+    if (forwarding || auto_candidate) nat_start();
+    if (auto_candidate && atomic_load(&auto_request)) forwarding = 1;
+    if (open_capture(iface) < 0) { atomic_store(&running, 0); nat_close(); if (capture) pcap_close(capture); return 1; }
+    fprintf(stderr, "Subnet-Top: %s | %s%s\n", iface, forwarding ? "FORWARD-ONCE" : "INTERFACE TX+RX", auto_mode ? " (auto)" : " (manual)");
     signal(SIGINT, finish); signal(SIGTERM, finish); epoch = clock_sec();
     int ui = isatty(0) && isatty(1); setlocale(LC_ALL, "");
     if (ui) { initscr(); cbreak(); noecho(); curs_set(0); timeout(100); if (has_colors()) { start_color(); use_default_colors(); init_pair(1, COLOR_GREEN, -1); init_pair(2, COLOR_CYAN, -1); } }

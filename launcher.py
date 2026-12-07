@@ -9,7 +9,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import socket
 import urllib.request
 
 REPO = "arslan823/subnet-top"
@@ -72,48 +71,6 @@ def update():
                        stdin=subprocess.DEVNULL)
         print("Subnet-Top: update installed.", file=sys.stderr)
 
-def interface_args(args):
-    if any(x in args for x in ("-h", "--help", "-l", "-v", "--version")):
-        return args
-    config = pathlib.Path(os.environ.get("XDG_CONFIG_HOME", pathlib.Path.home() / ".config")) / "subnet-top" / "interface.json"
-    available = {name for _, name in socket.if_nameindex()}
-    selected = None
-    for i, arg in enumerate(args):
-        if arg == "-i" and i + 1 < len(args):
-            selected = args[i + 1]
-        elif arg.startswith("-i") and len(arg) > 2:
-            selected = arg[2:]
-    if selected is None:
-        try:
-            saved = json.loads(config.read_text())["interface"]
-            if saved in available:
-                selected = saved
-        except (OSError, ValueError, KeyError, TypeError):
-            pass
-        if selected is None and sys.stdin.isatty():
-            choices = sorted(available)
-            for i, name in enumerate(choices, 1):
-                print(f"{i}) {name}")
-            try:
-                index = int(input(f"Select interface [1-{len(choices)}]: "))
-                if not 1 <= index <= len(choices):
-                    raise ValueError("Invalid selection")
-                selected = choices[index - 1]
-            except (ValueError, EOFError):
-                raise SystemExit("Invalid interface selection")
-        if selected:
-            args = ["-i", selected] + args
-    if selected in available:
-        try:
-            config.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(mode="w", dir=config.parent, delete=False) as f:
-                json.dump({"interface": selected}, f)
-                temp = pathlib.Path(f.name)
-            temp.replace(config)
-        except OSError:
-            pass
-    return args
-
 def main():
     args = sys.argv[1:]
     no_update = "--no-update" in args
@@ -123,7 +80,7 @@ def main():
             update()
         except Exception as exc:
             print(f"Subnet-Top: update unavailable ({exc}); starting installed version.", file=sys.stderr)
-    os.execv(BIN, [BIN] + interface_args(args))
+    os.execv(BIN, [BIN] + args)
 
 if __name__ == "__main__":
     main()

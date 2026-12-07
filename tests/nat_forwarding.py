@@ -35,6 +35,7 @@ try:
     ns(names[0], "ip", "addr", "add", "95.85.100.1/24", "dev", "eth0")
     ns(names[0], "ip", "addr", "add", "93.171.220.1/24", "dev", "eth0")
     ns(names[0], "ip", "addr", "add", "10.1.0.1/24", "dev", "eth0")
+    ns(names[0], "ip", "route", "add", "default", "via", "10.1.0.2", "dev", "eth0", "metric", "50")
     ns(names[1], "ip", "addr", "add", "95.85.100.2/24", "dev", "eth0")
     ns(names[1], "ip", "addr", "add", "93.171.220.2/24", "dev", "eth0")
     ns(names[2], "ip", "addr", "add", "10.1.0.2/24", "dev", "eth0")
@@ -63,7 +64,7 @@ for line in sys.stdin:
         return p
     first = client("95.85.100.2")
     first.stdin.write("1\n"); first.stdin.flush(); assert first.stdout.readline().strip() == "DONE"
-    monitor = start(names[0], binary, "-i", "eth0", "--forwarding"); monitors.append(monitor)
+    monitor = start(names[0], binary); monitors.append(monitor)
     time.sleep(.6)
     first.stdin.write("10\n"); first.stdin.flush(); assert first.stdout.readline().strip() == "DONE"
     second = client("93.171.220.2")
@@ -71,6 +72,7 @@ for line in sys.stdin:
     time.sleep(2)
     monitor.send_signal(signal.SIGTERM); output, errors = monitor.communicate(timeout=6)
     assert monitor.returncode == 0 and "NAT conntrack: active" in errors, (output, errors)
+    assert "eth0 FORWARD-ONCE" in output and "(auto)" in errors, (output, errors)
     counts = re.findall(r'TX-bytes (\d+) RX-bytes (\d+) unresolved-bytes (\d+)', output)
     assert counts, (output, errors)
     tx, rx, unknown = map(int, counts[-1])
@@ -80,6 +82,35 @@ for line in sys.stdin:
     groups = re.findall(r'TT-TX (\d+) TT-RX (\d+) AGTS-TX (\d+) AGTS-RX (\d+)', output)
     assert groups and tuple(map(int, groups[-1])) == (10420, 1420, 10420, 1420), output
     print(f"one-arm DNAT+MASQUERADE existing+new UDP flows: RX={rx}, TX={tx}, no double count: PASS")
+    # Start with no connections: mere ip_forward=1 must not select one-arm mode.
+    ns(names[0], "conntrack", "-F")
+    live = start(names[0], binary); monitors.append(live)
+    initial = live.stdout.readline(); assert "eth0 INTERFACE" in initial, initial
+    first.stdin.write("1\n"); first.stdin.flush(); assert first.stdout.readline().strip() == "DONE"
+    # Let detection switch and reset its statistics before checking new traffic.
+    baseline = None
+    for _ in range(6):
+        line = live.stdout.readline()
+        if "FORWARD-ONCE" in line:
+            sample = tuple(map(int, re.findall(r'TX-bytes (\d+) RX-bytes (\d+)', line)[0]))
+            if sample == baseline: break
+            baseline = sample
+    else: raise AssertionError("Automatic switch did not stabilize")
+    first.stdin.write("10\n"); first.stdin.flush(); assert first.stdout.readline().strip() == "DONE"
+    second.stdin.write("10\n"); second.stdin.flush(); assert second.stdout.readline().strip() == "DONE"
+    time.sleep(2); live.send_signal(signal.SIGTERM)
+    output, errors = live.communicate(timeout=6); assert live.returncode == 0, (output, errors)
+    last = tuple(map(int, re.findall(r'TX-bytes (\d+) RX-bytes (\d+)', output)[-1]))
+    assert (last[0]-baseline[0], last[1]-baseline[1]) == (20840, 2840), (baseline, last, output)
+    print("bare launch: default eth0, existing NAT and live transition to FORWARD-ONCE: PASS")
+    # Two L3 interfaces: do not assume both copies traverse the selected NIC.
+    ns(names[0], "ip", "link", "add", "decoy", "type", "dummy")
+    ns(names[0], "ip", "addr", "add", "192.0.2.1/24", "dev", "decoy")
+    ns(names[0], "ip", "link", "set", "decoy", "up")
+    multi = start(names[0], binary); monitors.append(multi)
+    line = multi.stdout.readline(); assert "eth0 INTERFACE" in line, line
+    multi.send_signal(signal.SIGTERM); multi.communicate(timeout=6); assert multi.returncode == 0
+    print("multiple L3 interfaces: primary route selected, no false one-arm assumption: PASS")
 finally:
     for p in monitors + clients + servers:
         if p.poll() is None:

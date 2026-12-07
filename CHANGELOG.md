@@ -1,3 +1,11 @@
+Subnet-Top 2.0.4
+
+- Bare subnet-top selects the Ethernet interface of the lowest-metric default IPv4 route; a sole IPv4 Ethernet interface is a fallback.
+- Detect existing one-arm forwarded/NAT connections at startup and switch when forwarded traffic appears later.
+- Keep local traffic in interface mode; do not assume one-arm routing on hosts with multiple active IPv4 interfaces.
+- -i overrides interface selection; --forwarding and --interface-mode explicitly override automatic accounting.
+- Retire saved-interface precedence and interactive startup prompts; verify bare launches in real NAT namespaces.
+
 Subnet-Top 2.0.3
 
 - Restore original client ASN on DNAT+MASQUERADE replies using read-only kernel conntrack.

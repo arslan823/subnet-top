@@ -13,11 +13,15 @@ class LauncherTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             launcher.version("2.0.0;command")
 
-    def test_remember_interface(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(launcher.os.environ, {"XDG_CONFIG_HOME": tmp}), patch.object(launcher.socket, "if_nameindex", return_value=[(1, "eth0")]):
-            self.assertEqual(launcher.interface_args(["-i", "eth0"]), ["-i", "eth0"])
-            self.assertEqual(launcher.interface_args([]), ["-i", "eth0"])
-            self.assertEqual(launcher.interface_args(["--version"]), ["--version"])
+    def test_default_launch_delegates_detection(self):
+        with patch.object(launcher.sys, "argv", ["subnet-top", "--no-update"]), patch.object(launcher.os, "execv") as execute:
+            launcher.main()
+            execute.assert_called_once_with(launcher.BIN, [launcher.BIN])
+
+    def test_manual_interface_preserved(self):
+        with patch.object(launcher.sys, "argv", ["subnet-top", "--no-update", "-i", "eth1", "--interface-mode"]), patch.object(launcher.os, "execv") as execute:
+            launcher.main()
+            execute.assert_called_once_with(launcher.BIN, [launcher.BIN, "-i", "eth1", "--interface-mode"])
 
     def test_bad_checksum_rejected(self):
         release = b'{"tag_name":"v2.0.0","assets":[{"name":"subnet-top_2.0.0_amd64.deb"},{"name":"SHA256SUMS"}]}'

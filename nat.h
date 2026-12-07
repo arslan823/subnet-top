@@ -50,6 +50,12 @@ static int nat_get(const struct nat_key *key, uint32_t *remote, int *out) {
 static int nat_callback(enum nf_conntrack_msg_type type, struct nf_conntrack *ct, void *data) {
     (void)data;
     if (!nfct_attr_is_set(ct, ATTR_ORIG_L3PROTO) || nfct_get_attr_u8(ct, ATTR_ORIG_L3PROTO) != AF_INET) return NFCT_CB_CONTINUE;
+    if (auto_candidate && type != NFCT_T_DESTROY && nfct_attr_is_set(ct, ATTR_ORIG_IPV4_SRC) && nfct_attr_is_set(ct, ATTR_ORIG_IPV4_DST)) {
+        uint32_t src = ntohl(nfct_get_attr_u32(ct, ATTR_ORIG_IPV4_SRC)), dst = ntohl(nfct_get_attr_u32(ct, ATTR_ORIG_IPV4_DST));
+        uint32_t status = nfct_attr_is_set(ct, ATTR_STATUS) ? nfct_get_attr_u32(ct, ATTR_STATUS) : 0;
+        int dnat_forward = (status & IPS_DST_NAT) && nfct_attr_is_set(ct, ATTR_REPL_IPV4_SRC) && auto_remote(ntohl(nfct_get_attr_u32(ct, ATTR_REPL_IPV4_SRC)));
+        if (auto_remote(src) && (auto_remote(dst) || dnat_forward)) atomic_store(&auto_request, 1);
+    }
     const enum nf_conntrack_attr required[] = {ATTR_ORIG_IPV4_SRC, ATTR_ORIG_IPV4_DST, ATTR_REPL_IPV4_SRC, ATTR_REPL_IPV4_DST,
         ATTR_ORIG_L4PROTO, ATTR_ORIG_PORT_SRC, ATTR_ORIG_PORT_DST, ATTR_REPL_PORT_SRC, ATTR_REPL_PORT_DST, ATTR_STATUS};
     for (unsigned i = 0; i < sizeof required / sizeof required[0]; i++) if (!nfct_attr_is_set(ct, required[i])) return NFCT_CB_CONTINUE;

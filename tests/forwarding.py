@@ -40,7 +40,7 @@ try:
     ns(names[0], "sysctl", "-qw", "net.ipv4.ip_forward=1", "net.ipv4.conf.all.send_redirects=0", "net.ipv4.conf.eth0.send_redirects=0")
     # Warm ARP before capture; then send exactly one ICMP echo in each direction.
     ns(names[1], "ping", "-c", "1", "-W", "2", "10.1.0.2")
-    for extra in ([], ["--forwarding"]):
+    for extra in (["--interface-mode"], ["--forwarding"]):
         monitors.append(subprocess.Popen(["sudo", "ip", "netns", "exec", names[0], "/usr/lib/subnet-top/subnet-top-bin", "-i", "eth0", *extra], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
     time.sleep(.5)
     ns(names[1], "ping", "-c", "1", "-W", "2", "10.1.0.2")
