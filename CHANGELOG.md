@@ -1,3 +1,11 @@
+Subnet-Top 2.0.5
+
+- Add CONNS beside each provider/network and in provider history titles.
+- Count active IPv4 TCP/UDP conntrack entries once by original tuple, including NAT and non-NAT flows.
+- Merge AGTS/CDMA connection counts, process updates/deletions/expiry and resynchronize snapshots.
+- Show '-' when unavailable and '~' when bounded cache capacity makes counts approximate.
+- Group copied connection metadata outside the capture lock; verify real NAT connection lifecycle and curses cells.
+
 Subnet-Top 2.0.4
 
 - Bare subnet-top selects the Ethernet interface of the lowest-metric default IPv4 route; a sole IPv4 Ethernet interface is a fallback.

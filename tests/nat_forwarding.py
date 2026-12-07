@@ -81,6 +81,8 @@ for line in sys.stdin:
     hits = re.findall(r'nat-hits (\d+)', output); assert hits and int(hits[-1]) >= 20, output
     groups = re.findall(r'TT-TX (\d+) TT-RX (\d+) AGTS-TX (\d+) AGTS-RX (\d+)', output)
     assert groups and tuple(map(int, groups[-1])) == (10420, 1420, 10420, 1420), output
+    conns = re.findall(r'TT-CONNS (\d+) AGTS-CONNS (\d+) CONNS (\d+)', output)
+    assert conns and tuple(map(int, conns[-1])) == (1, 1, 2), output
     print(f"one-arm DNAT+MASQUERADE existing+new UDP flows: RX={rx}, TX={tx}, no double count: PASS")
     # Start with no connections: mere ip_forward=1 must not select one-arm mode.
     ns(names[0], "conntrack", "-F")
@@ -102,7 +104,17 @@ for line in sys.stdin:
     output, errors = live.communicate(timeout=6); assert live.returncode == 0, (output, errors)
     last = tuple(map(int, re.findall(r'TX-bytes (\d+) RX-bytes (\d+)', output)[-1]))
     assert (last[0]-baseline[0], last[1]-baseline[1]) == (20840, 2840), (baseline, last, output)
+    conns = re.findall(r'TT-CONNS (\d+) AGTS-CONNS (\d+) CONNS (\d+)', output)
+    assert conns and tuple(map(int, conns[-1])) == (1, 1, 2), output
     print("bare launch: default eth0, existing NAT and live transition to FORWARD-ONCE: PASS")
+    watcher = start(names[0], binary); monitors.append(watcher)
+    initial = watcher.stdout.readline(); assert "TT-CONNS 1 AGTS-CONNS 1 CONNS 2" in initial, initial
+    ns(names[0], "conntrack", "-D", "-p", "udp", "-s", "95.85.100.2")
+    time.sleep(1.5); watcher.send_signal(signal.SIGTERM)
+    output, errors = watcher.communicate(timeout=6); assert watcher.returncode == 0, (output, errors)
+    conns = re.findall(r'TT-CONNS (\d+) AGTS-CONNS (\d+) CONNS (\d+)', output)
+    assert conns and tuple(map(int, conns[-1])) == (0, 1, 1), output
+    print("connection counts: existing/new flows once each; DESTROY removes only its provider: PASS")
     # Two L3 interfaces: do not assume both copies traverse the selected NIC.
     ns(names[0], "ip", "link", "add", "decoy", "type", "dummy")
     ns(names[0], "ip", "addr", "add", "192.0.2.1/24", "dev", "decoy")

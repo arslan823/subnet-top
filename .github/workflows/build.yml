@@ -15,8 +15,8 @@ jobs:
       - run: sh tests/run.sh
       - run: sh build.sh
       - run: |
-          dpkg-deb --info subnet-top_2.0.4_amd64.deb
-          sudo apt-get install -y ./subnet-top_2.0.4_amd64.deb
+          dpkg-deb --info subnet-top_2.0.5_amd64.deb
+          sudo apt-get install -y ./subnet-top_2.0.5_amd64.deb
           subnet-top --no-update --version
           subnet-top --no-update -l
           python3 tests/terminal.py
@@ -40,9 +40,9 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sha256sum subnet-top_2.0.4_amd64.deb > SHA256SUMS
-          if gh release view v2.0.4 >/dev/null 2>&1; then
-            echo 'Release v2.0.4 exists; refusing to replace assets.'
+          sha256sum subnet-top_2.0.5_amd64.deb > SHA256SUMS
+          if gh release view v2.0.5 >/dev/null 2>&1; then
+            echo 'Release v2.0.5 exists; refusing to replace assets.'
             exit 0
           fi
-          gh release create v2.0.4 subnet-top_2.0.4_amd64.deb SHA256SUMS --target "$GITHUB_SHA" --title 'Subnet-Top v2.0.4' --notes-file CHANGELOG.md
+          gh release create v2.0.5 subnet-top_2.0.5_amd64.deb SHA256SUMS --target "$GITHUB_SHA" --title 'Subnet-Top v2.0.5' --notes-file CHANGELOG.md

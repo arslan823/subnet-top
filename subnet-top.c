@@ -49,7 +49,28 @@ static void bgpload(void){FILE *f=fopen(bgp_path,"r");if(!f)f=fopen("/usr/share/
 static uint32_t bgplook(uint32_t ip,int *prefix){if(!bgp)return 0;uint32_t j=1,best=0;for(int i=0;j&&i<=32;i++){if(bgp[j].asn){best=j;*prefix=i;}if(i==32)break;j=bgp[j].child[(ip>>(31-i))&1];}return best;}
 
 static const char *provider(uint32_t route){if(!route)return "Other / unknown";switch(bgp[route].asn){case 20661:return "TurkmenTelecom";case 51495:case 205471:return "AGTS";case 219194:return "TurkmenDomain";case 201558:return "TFEB Bank";case 59974:return "TMCell";case 204579:return "Turkmen Hemrasi";default:return names[bgp[route].nameid];}}
-static unsigned add(uint32_t ip,int out,unsigned len){int b=bits;uint32_t net=ip&mask(b), route=0;if(bgp_on&&(route=bgplook(ip,&b)))net=ip&mask(b);else if(custom)for(int i=0;i<nr;i++)if((ip&rules[i].mask)==rules[i].net){net=rules[i].net;b=rules[i].bits;break;}if(bgp_on&&as_mode){net=route?bgp[route].asn:0;if(net==205471)net=51495;b=-1;}unsigned j=(unsigned)(((uint64_t)net*2654435761u)^((uint32_t)b*2246822519u));j=(j^(j>>16))&(N-1);while(tab[j].used&&(tab[j].net!=net||tab[j].bits!=b))j=(j+1)&(N-1);if(!tab[j].used){if(nu>=N-1){overflow+=len;return N;}tab[j]=(struct entry){.net=net,.bits=b,.used=1,.route=route};used[nu++]=j;}if(out>0)tab[j].tx+=len;else if(out==0)tab[j].rx+=len;return j;}
+struct group_key { uint32_t net, route; int bits; };
+static struct group_key group_for(uint32_t ip) {
+    int b = bits; uint32_t net = ip & mask(b), route = 0;
+    if (bgp_on && (route = bgplook(ip, &b))) net = ip & mask(b);
+    else if (custom) for (int i = 0; i < nr; i++) if ((ip & rules[i].mask) == rules[i].net) { net = rules[i].net; b = rules[i].bits; break; }
+    if (bgp_on && as_mode) { net = route ? bgp[route].asn : 0; if (net == 205471) net = 51495; b = -1; }
+    return (struct group_key){net, route, b};
+}
+static unsigned group_hash(uint32_t net, int b) {
+    unsigned j = (unsigned)(((uint64_t)net * 2654435761u) ^ ((uint32_t)b * 2246822519u));
+    return (j ^ (j >> 16)) & (N-1);
+}
+static unsigned add(uint32_t ip, int out, unsigned len) {
+    struct group_key k = group_for(ip); unsigned j = group_hash(k.net, k.bits);
+    while (tab[j].used && (tab[j].net != k.net || tab[j].bits != k.bits)) j = (j+1) & (N-1);
+    if (!tab[j].used) {
+        if (nu >= N-1) { overflow += len; return N; }
+        tab[j] = (struct entry){.net=k.net, .bits=k.bits, .used=1, .route=k.route}; used[nu++] = j;
+    }
+    if (out > 0) tab[j].tx += len; else if (out == 0) tab[j].rx += len;
+    return j;
+}
 /* Capture owns pcap; curses is used only by the main thread. The mutex protects
  * bounded batches and snapshots, never terminal output or sorting. */
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -247,15 +268,22 @@ static char *choose(int list) {
     char *name = strdup(all[number(s, 1, n)-1].if_name); if_freenameindex(all); return name;
 }
 static void help(void) {
-    puts("Subnet-Top 2.0.4\nUsage: subnet-top [-i IFACE] [-p 0..32] [-c FILE] [-f] [-t 1..60] [-n ROWS] [-l]\n"
+    puts("Subnet-Top 2.0.5\nUsage: subnet-top [-i IFACE] [-p 0..32] [-c FILE] [-f] [-t 1..60] [-n ROWS] [-l]\n"
          "A ASN, B BGP, C CIDR, +/- prefix, 1 Total, 2 TX, 3 RX, P provider, U unknown, G history, T period, S scale, H help, Q quit.\n"
          "No -i: main default-route Ethernet interface (or sole IPv4 Ethernet). Auto-detect one-arm forwarding.\n"
          "--forwarding: force ingress once. --interface-mode: force interface TX+RX. -i IFACE: override interface.\n"
          "Default: Ethernet IPv4, TX/RX relative to interface MAC. Rates: completed 2/10/40 seconds, Mbps.\n"
          "-t UI refresh seconds (capture independent), -f fixed prefix, -l interfaces. --no-update handled by launcher.");
 }
-static void panel(int g, int y, int h, int w, double data[HIST][2][2], unsigned pos, unsigned count, double scale) {
-    mvprintw(y, 0, "%s | TX green / RX cyan | %ds | %.1f Mbps", g ? "AGTS (51495 + 205471)" : "TurkmenTelecom (20661)", window_sec, scale);
+static char *connection_text(char *buf, size_t size, unsigned n, int available, int approximate) {
+    if (!available) snprintf(buf, size, "-");
+    else snprintf(buf, size, "%s%u", approximate ? "~" : "", n);
+    return buf;
+}
+static void panel(int g, int y, int h, int w, double data[HIST][2][2], unsigned pos, unsigned count, double scale, const char *conns) {
+    char title[192];
+    snprintf(title, sizeof title, "%s | CONNS %s | %ds | %.1f Mbps", g ? "AGTS (51495 + 205471)" : "TurkmenTelecom (20661)", conns, window_sec, scale);
+    mvaddnstr(y, 0, title, w);
     double avg[2] = {0}, peak[2] = {0}, latest[2] = {0};
     unsigned samples = count < (unsigned)window_sec ? count : (unsigned)window_sec;
     for (unsigned i = 0; i < samples; i++) for (int d = 0; d < 2; d++) {
@@ -286,11 +314,17 @@ static void panel(int g, int y, int h, int w, double data[HIST][2][2], unsigned 
 }
 static void display(const char *iface, int limit, int ui) {
     static double data[HIST][2][2];
+    static struct connection_view connection_view[CONN_SIZE];
+    static unsigned row_connections[N], row_slots[N];
+    unsigned connection_count, provider_connections[2] = {0}, connection_partial; int count_available;
     unsigned count, pos, num, lost, recv, device_lost, ct_overflows; uint64_t omitted, total_tx, total_rx, unresolved, ct_hits, provider_bytes[2][2]; int ct_active, view_forwarding;
     double total_rate[3], tx_rate[3], rx_rate[3], unresolved_rate; const int windows[] = {2, 10, 40};
     pthread_mutex_lock(&lock);
     advance(clock_sec()); pending_flush(0); num = nu;
     ct_active = nat_active; ct_hits = nat_hits; ct_overflows = nat_overflows;
+    count_available = nat_active && connections_ready;
+    connection_count = count_available ? connection_snapshot(connection_view) : 0;
+    connection_partial = connection_evictions;
     view_forwarding = forwarding;
     for (int g = 0; g < 2; g++) { provider_bytes[g][0] = providers[g].total_tx; provider_bytes[g][1] = providers[g].total_rx; }
     for (unsigned i = 0; i < num; i++) {
@@ -309,11 +343,35 @@ static void display(const char *iface, int limit, int ui) {
     lost = drops; recv = received; device_lost = ifdrops; omitted = overflow;
     memcpy(data, history, sizeof data); count = hn; pos = hp;
     pthread_mutex_unlock(&lock);
+    memset(row_connections, 0, sizeof row_connections); memset(row_slots, 0xff, sizeof row_slots);
+    for (unsigned i = 0; i < num; i++) {
+        unsigned j = group_hash(rows[i].net, rows[i].bits);
+        while (row_slots[j] != UINT32_MAX) j = (j+1) & (N-1);
+        row_slots[j] = i;
+    }
+    for (unsigned i = 0; i < connection_count; i++) {
+        uint32_t route = connection_view[i].route, asn = route ? bgp[route].asn : 0;
+        if (asn == 20661) provider_connections[0]++;
+        else if (asn == 51495 || asn == 205471) provider_connections[1]++;
+        struct group_key k = group_for(connection_view[i].remote);
+        unsigned j = group_hash(k.net, k.bits);
+        while (row_slots[j] != UINT32_MAX && (rows[row_slots[j]].net != k.net || rows[row_slots[j]].bits != k.bits)) j = (j+1) & (N-1);
+        if (row_slots[j] == UINT32_MAX) {
+            if (num >= N-1) { connection_partial = 1; continue; }
+            row_slots[j] = num; rows[num] = (struct entry){.net=k.net, .bits=k.bits, .route=k.route, .used=1, .index=num};
+            memset(row_rates[num], 0, sizeof row_rates[num]); num++;
+        }
+        row_connections[row_slots[j]]++;
+    }
     qsort(rows, num, sizeof *rows, cmp);
-    if (!ui) { printf("%s %s 2s %.3f 10s %.3f 40s %.3f Mbps TX-bytes %llu RX-bytes %llu unresolved-bytes %llu drops %u ifdrops %u overflow-bytes %llu conntrack %s nat-hits %llu cache-evictions %u TT-TX %llu TT-RX %llu AGTS-TX %llu AGTS-RX %llu\n", iface, view_forwarding ? "FORWARD-ONCE" : "INTERFACE", total_rate[0], total_rate[1], total_rate[2], (unsigned long long)total_tx, (unsigned long long)total_rx, (unsigned long long)unresolved, lost, device_lost, (unsigned long long)omitted, ct_active ? "on" : "off", (unsigned long long)ct_hits, ct_overflows, (unsigned long long)provider_bytes[0][0], (unsigned long long)provider_bytes[0][1], (unsigned long long)provider_bytes[1][0], (unsigned long long)provider_bytes[1][1]); fflush(stdout); return; }
+    char tt_count[16], agts_count[16], total_count[16];
+    connection_text(tt_count, sizeof tt_count, provider_connections[0], count_available, connection_partial);
+    connection_text(agts_count, sizeof agts_count, provider_connections[1], count_available, connection_partial);
+    connection_text(total_count, sizeof total_count, connection_count, count_available, connection_partial);
+    if (!ui) { printf("%s %s 2s %.3f 10s %.3f 40s %.3f Mbps TX-bytes %llu RX-bytes %llu unresolved-bytes %llu drops %u ifdrops %u overflow-bytes %llu conntrack %s nat-hits %llu cache-evictions %u TT-TX %llu TT-RX %llu AGTS-TX %llu AGTS-RX %llu TT-CONNS %s AGTS-CONNS %s CONNS %s\n", iface, view_forwarding ? "FORWARD-ONCE" : "INTERFACE", total_rate[0], total_rate[1], total_rate[2], (unsigned long long)total_tx, (unsigned long long)total_rx, (unsigned long long)unresolved, lost, device_lost, (unsigned long long)omitted, ct_active ? "on" : "off", (unsigned long long)ct_hits, ct_overflows, (unsigned long long)provider_bytes[0][0], (unsigned long long)provider_bytes[0][1], (unsigned long long)provider_bytes[1][0], (unsigned long long)provider_bytes[1][1], tt_count, agts_count, total_count); fflush(stdout); return; }
     erase();
     if (LINES < 12 || COLS < 60) { mvaddnstr(0, 0, "Resize terminal to at least 60x12; Q quits", COLS - 1); refresh(); return; }
-    mvprintw(0, 0, "SUBNET-TOP 2.0.4 | %s | %s | %s Mbps", iface, as_mode ? "ASN" : bgp_on ? "BGP" : custom ? "CIDR" : "fixed", sortmode == 1 ? "TX" : sortmode == 2 ? "RX" : "TOTAL");
+    mvprintw(0, 0, "SUBNET-TOP 2.0.5 | %s | %s | %s Mbps", iface, as_mode ? "ASN" : bgp_on ? "BGP" : custom ? "CIDR" : "fixed", sortmode == 1 ? "TX" : sortmode == 2 ? "RX" : "TOTAL");
     printw(" | %s%s", view_forwarding ? "FORWARD-ONCE" : "INTERFACE TX+RX", auto_mode ? " AUTO" : "");
     if (graph_mode) {
         double scale = 1; static const double fixed[] = {0, 100, 200, 500, 1000};
@@ -321,10 +379,13 @@ static void display(const char *iface, int limit, int ui) {
             if (data[(pos + HIST - 1 - i) % HIST][g][d] > scale) scale = data[(pos + HIST - 1 - i) % HIST][g][d];
         if (scale_mode) scale = fixed[scale_mode];
         int h = (LINES - 12) / 2;
-        if (h >= 2) { panel(0, 2, h, COLS - 1, data, pos, count, scale); panel(1, h + 4, h, COLS - 1, data, pos, count, scale); }
+        char tt[16], agts[16];
+        connection_text(tt, sizeof tt, provider_connections[0], count_available, connection_partial);
+        connection_text(agts, sizeof agts, provider_connections[1], count_available, connection_partial);
+        if (h >= 2) { panel(0, 2, h, COLS - 1, data, pos, count, scale, tt); panel(1, h + 4, h, COLS - 1, data, pos, count, scale, agts); }
         else mvprintw(2, 0, "History needs at least 16 rows");
     } else {
-        mvprintw(2, 0, "%-24s %9s %9s %9s", "NETWORK / PROVIDER", "2s", "10s", "40s");
+        mvprintw(2, 0, "%-21s %7s %9s %9s %9s", "NETWORK / PROVIDER", "CONNS", "2s", "10s", "40s");
         double maximum = 0;
         for (unsigned i = 0; i < num; i++) if ((!hide_unknown || rows[i].route) && row_rates[rows[i].index][0] > maximum) maximum = row_rates[rows[i].index][0];
         if (maximum < 0.001) maximum = 1;
@@ -339,9 +400,10 @@ static void display(const char *iface, int limit, int ui) {
             }
             else { char ip[INET_ADDRSTRLEN]; struct in_addr a = {htonl(e->net)}; inet_ntop(AF_INET, &a, ip, sizeof ip); snprintf(label, sizeof label, "%s/%d %s", ip, e->bits, provider(e->route)); }
             int y = 3 + shown++; double *r = row_rates[e->index];
-            mvprintw(y, 0, "%-24.24s %9.3f %9.3f %9.3f", label, r[0], r[1], r[2]);
-            int width = COLS - 60, bar = (int)(r[0] / maximum * width); if (bar > width) bar = width;
-            attron(COLOR_PAIR(1)); for (int x = 0; x < bar; x++) mvaddch(y, 58 + x, ACS_CKBOARD); attroff(COLOR_PAIR(1));
+            char conns[16]; connection_text(conns, sizeof conns, row_connections[e->index], count_available, connection_partial);
+            mvprintw(y, 0, "%-21.21s %7s %9.3f %9.3f %9.3f", label, conns, r[0], r[1], r[2]);
+            int width = COLS > 66 ? COLS - 66 : 0, bar = (int)(r[0] / maximum * width); if (bar > width) bar = width;
+            attron(COLOR_PAIR(1)); for (int x = 0; x < bar; x++) mvaddch(y, 64 + x, ACS_CKBOARD); attroff(COLOR_PAIR(1));
         }
     }
     mvprintw(LINES-6, 0, "%-14s %10s %10s %10s", "BANDWIDTH Mbps", "2s", "10s", "40s");
@@ -399,14 +461,14 @@ int main(int argc, char **argv) {
         case 'F': override = 1; break; case 'I': override = 0; break;
         case 'c': path = optarg; req = 1; break; case 'f': custom = bgp_on = as_mode = 0; break;
         case 't': interval = number(optarg, 1, 60); break; case 'n': limit = number(optarg, 1, 10000); break;
-        case 'l': choose(1); return 0; case 'v': puts("2.0.4"); return 0; case 'h': help(); return 0; default: help(); return 2;
+        case 'l': choose(1); return 0; case 'v': puts("2.0.5"); return 0; case 'h': help(); return 0; default: help(); return 2;
     }
     if (optind != argc) { help(); return 2; }
     if (!iface) iface = auto_interface();
     if (!iface) { fprintf(stderr, "Cannot determine the primary Ethernet interface; use -i IFACE (-l lists interfaces)\n"); return 2; }
     auto_mode = override < 0; forwarding = override > 0; auto_topology(iface);
     load(path, req); qsort(rules, nr, sizeof *rules, rulecmp); bgpload();
-    if (forwarding || auto_candidate) nat_start();
+    nat_start();
     if (auto_candidate && atomic_load(&auto_request)) forwarding = 1;
     if (open_capture(iface) < 0) { atomic_store(&running, 0); nat_close(); if (capture) pcap_close(capture); return 1; }
     fprintf(stderr, "Subnet-Top: %s | %s%s\n", iface, forwarding ? "FORWARD-ONCE" : "INTERFACE TX+RX", auto_mode ? " (auto)" : " (manual)");

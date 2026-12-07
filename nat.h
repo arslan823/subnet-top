@@ -47,6 +47,7 @@ static int nat_get(const struct nat_key *key, uint32_t *remote, int *out) {
     }
     return 0;
 }
+#include "connections.h"
 static int nat_callback(enum nf_conntrack_msg_type type, struct nf_conntrack *ct, void *data) {
     (void)data;
     if (!nfct_attr_is_set(ct, ATTR_ORIG_L3PROTO) || nfct_get_attr_u8(ct, ATTR_ORIG_L3PROTO) != AF_INET) return NFCT_CB_CONTINUE;
@@ -65,7 +66,6 @@ static int nat_callback(enum nf_conntrack_msg_type type, struct nf_conntrack *ct
     if (nfct_attr_is_set(ct, ATTR_ORIG_ZONE) && nfct_get_attr_u16(ct, ATTR_ORIG_ZONE)) return NFCT_CB_CONTINUE;
     if (nfct_attr_is_set(ct, ATTR_REPL_ZONE) && nfct_get_attr_u16(ct, ATTR_REPL_ZONE)) return NFCT_CB_CONTINUE;
     uint32_t status = nfct_get_attr_u32(ct, ATTR_STATUS);
-    if (!(status & (IPS_SRC_NAT | IPS_DST_NAT))) return NFCT_CB_CONTINUE;
     struct nat_key orig = {.src=ntohl(nfct_get_attr_u32(ct, ATTR_ORIG_IPV4_SRC)), .dst=ntohl(nfct_get_attr_u32(ct, ATTR_ORIG_IPV4_DST)),
         .sport=ntohs(nfct_get_attr_u16(ct, ATTR_ORIG_PORT_SRC)), .dport=ntohs(nfct_get_attr_u16(ct, ATTR_ORIG_PORT_DST)), .proto=proto};
     struct nat_key reply = {.src=ntohl(nfct_get_attr_u32(ct, ATTR_REPL_IPV4_SRC)), .dst=ntohl(nfct_get_attr_u32(ct, ATTR_REPL_IPV4_DST)),
@@ -74,24 +74,29 @@ static int nat_callback(enum nf_conntrack_msg_type type, struct nf_conntrack *ct
     /* DNAT original source is the client, even when its ASN is unknown. */
     if (!(status & IPS_DST_NAT)) {
         uint32_t a = bgplook(orig.src, &prefix), b = bgplook(orig.dst, &prefix);
-        if ((!domestic(a) && domestic(b)) || (!a && b)) { remote = orig.dst; out = 1; }
+        if (auto_is_local(orig.src) || (!auto_is_local(orig.dst) && ((!domestic(a) && domestic(b)) || (!a && b)))) { remote = orig.dst; out = 1; }
     }
     uint32_t owner = nfct_attr_is_set(ct, ATTR_ID) ? nfct_get_attr_u32(ct, ATTR_ID) : 0;
     unsigned timeout = nfct_attr_is_set(ct, ATTR_TIMEOUT) ? nfct_get_attr_u32(ct, ATTR_TIMEOUT) : 120;
     uint64_t expires = clock_sec() + (timeout ? timeout : 1);
     pthread_mutex_lock(&lock);
-    nat_put(orig, remote, out, owner, expires, type == NFCT_T_DESTROY);
-    nat_put(reply, remote, !out, owner, expires, type == NFCT_T_DESTROY);
+    connection_put(orig, remote, owner, expires, type == NFCT_T_DESTROY);
+    if (status & (IPS_SRC_NAT | IPS_DST_NAT)) {
+        nat_put(orig, remote, out, owner, expires, type == NFCT_T_DESTROY);
+        nat_put(reply, remote, !out, owner, expires, type == NFCT_T_DESTROY);
+    }
     pthread_mutex_unlock(&lock);
     return NFCT_CB_CONTINUE;
 }
 static int nat_resync(void) {
     uint32_t family = AF_INET;
-    pthread_mutex_lock(&lock); nat_generation++; pthread_mutex_unlock(&lock);
+    pthread_mutex_lock(&lock); nat_generation++; connections_ready = 0; pthread_mutex_unlock(&lock);
     int rc = nfct_query(nat_dump, NFCT_Q_DUMP, &family);
     if (rc == 0) {
         pthread_mutex_lock(&lock);
         for (unsigned i = 0; i < NAT_SIZE; i++) if (nat_cache[i].generation != nat_generation) nat_cache[i].used = 0;
+        for (unsigned i = 0; i < CONN_SIZE; i++) if (connections[i].generation != nat_generation) connections[i].used = 0;
+        connections_ready = 1;
         pthread_mutex_unlock(&lock);
     }
     return rc;
@@ -137,6 +142,6 @@ static void nat_start(void) {
     if (rc) { errno = rc; nat_active = 0; goto fail; }
     nat_started = 1; fprintf(stderr, "NAT conntrack: active (read-only)\n"); return;
 fail:
-    fprintf(stderr, "NAT conntrack unavailable: %s; NAT replies may remain unresolved (CAP_NET_ADMIN required)\n", strerror(errno));
+    fprintf(stderr, "Conntrack unavailable: %s; CONNS unavailable; NAT replies may remain unresolved (CAP_NET_ADMIN required)\n", strerror(errno));
     nat_close();
 }

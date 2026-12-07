@@ -97,13 +97,15 @@ int main(void) {
     nfct_set_attr_u32(ct, ATTR_ORIG_IPV4_SRC, htonl(0x0a000001));
     nat_callback(NFCT_T_NEW, ct, NULL); assert(!atomic_load(&auto_request));
     nfct_set_attr_u32(ct, ATTR_ORIG_IPV4_SRC, htonl(0x5f556401));
-    memset(nat_cache, 0, sizeof nat_cache); auto_candidate = 0;
+    memset(nat_cache, 0, sizeof nat_cache); memset(connections, 0, sizeof connections); auto_candidate = 0;
     frame(p, "198.51.100.1", 0); p[23] = IPPROTO_UDP;
     uint32_t gateway = htonl(0x0a000001); memcpy(p+30, &gateway, 4);
     p[34] = 1; p[35] = 187; p[36] = 117; p[37] = 48; /* 443 -> 30000 */
     consume(p, 64, 64, 0); /* Reply raced NEW: defer without losing its second. */
     assert(!totals.total_tx && !totals.total_unresolved);
     nat_callback(NFCT_T_NEW, ct, NULL); pending_flush(0);
+    struct connection_view cv[4]; assert(connection_snapshot(cv) == 1);
+    nat_callback(NFCT_T_UPDATE, ct, NULL); assert(connection_snapshot(cv) == 1);
     assert(totals.total_tx == 64 && totals.total_unresolved == 0);
     assert(providers[0].total_tx == 64 && nu == 1 && tab[used[0]].net == 20661);
     consume(p, 64, 64, 0); assert(totals.total_tx == 128);
@@ -111,10 +113,29 @@ int main(void) {
     uint32_t remote; int dir;
     assert(nat_get(&reply, &remote, &dir) && remote == 0x5f556401 && dir == 1);
     nat_put(reply, remote, 1, 999, clock_sec()+100, 1); assert(nat_get(&reply, &remote, &dir));
+    struct nf_conntrack *cdma = nfct_clone(ct), *agts = nfct_clone(ct); assert(cdma && agts);
+    nfct_set_attr_u32(cdma, ATTR_ORIG_IPV4_SRC, htonl(0xb945b901));
+    nfct_set_attr_u32(cdma, ATTR_ID, 124); nfct_set_attr_u16(cdma, ATTR_ORIG_PORT_SRC, htons(50001));
+    nfct_set_attr_u16(cdma, ATTR_REPL_PORT_DST, htons(30001));
+    nat_callback(NFCT_T_NEW, cdma, NULL);
+    nfct_set_attr_u32(agts, ATTR_ORIG_IPV4_SRC, htonl(0x5dabdc01));
+    nfct_set_attr_u32(agts, ATTR_ID, 125); nfct_set_attr_u16(agts, ATTR_ORIG_PORT_SRC, htons(50002));
+    nfct_set_attr_u16(agts, ATTR_REPL_PORT_DST, htons(30002));
+    nfct_set_attr_u32(agts, ATTR_STATUS, IPS_CONFIRMED); /* Count non-NAT flows too. */
+    nat_callback(NFCT_T_NEW, agts, NULL); assert(connection_snapshot(cv) == 3);
+    unsigned merged = 0;
+    for (int i = 0; i < 3; i++) if (group_for(cv[i].remote).net == 51495) merged++;
+    assert(merged == 2);
+    nat_callback(NFCT_T_DESTROY, cdma, NULL); assert(connection_snapshot(cv) == 2);
+    for (unsigned i = 0; i < CONN_SIZE; i++) if (connections[i].used && connections[i].owner == 125) connections[i].expires = clock_sec()-1;
+    assert(connection_snapshot(cv) == 1); nfct_destroy(cdma); nfct_destroy(agts);
     nat_callback(NFCT_T_DESTROY, ct, NULL); assert(!nat_get(&reply, &remote, &dir));
+    assert(connection_snapshot(cv) == 0);
     nfct_destroy(ct); nat_active = 0;
     reset_stats(); account(0x5f556401, 1, 64, epoch - SLOTS);
     assert(totals.total_tx == 64 && traffic_rate(&totals, epoch, 40, 0) == 0);
+    struct nat_key visible = {.src=0x5f556401, .dst=0x0a000001, .sport=50000, .dport=443, .proto=IPPROTO_UDP};
+    connection_put(visible, 0x5f556401, 999, clock_sec()+100, 0); nat_active = connections_ready = 1;
     /* Verify actual curses cells: footer stays visible and has all directions. */
     setenv("TERM", "xterm-256color", 1);
     FILE *screen_in = tmpfile(), *screen_out = tmpfile(); assert(screen_in && screen_out);
@@ -130,6 +151,12 @@ int main(void) {
             mvinnstr(LINES-4, 0, text, 120); assert(!strncmp(text, "TX", 2));
             mvinnstr(LINES-3, 0, text, 120); assert(!strncmp(text, "TOTAL", 5));
             mvinnstr(1, 0, text, 120); assert(!strstr(text, "Cumulative"));
+            if (!graph) {
+                mvinnstr(2, 0, text, 120); assert(strstr(text, "CONNS"));
+                mvinnstr(3, 22, text, 7); assert(atoi(text) == 1);
+            } else if (heights[i] >= 16) {
+                mvinnstr(2, 0, text, 120); assert(strstr(text, "CONNS 1"));
+            }
         }
     }
     endwin(); delscreen(screen); fclose(screen_in); fclose(screen_out);
