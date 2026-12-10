@@ -1,3 +1,9 @@
+Subnet-Top 2.0.6
+
+- One-command source installer and automatic build dependency installation.
+- Generate DEB library dependencies from the actual build host with dpkg-shlibdeps.
+- Preserve existing configuration on upgrade.
+
 Subnet-Top 2.0.5
 
 - Add CONNS beside each provider/network and in provider history titles.
