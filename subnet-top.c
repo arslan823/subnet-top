@@ -268,7 +268,7 @@ static char *choose(int list) {
     char *name = strdup(all[number(s, 1, n)-1].if_name); if_freenameindex(all); return name;
 }
 static void help(void) {
-    puts("Subnet-Top 2.0.5\nUsage: subnet-top [-i IFACE] [-p 0..32] [-c FILE] [-f] [-t 1..60] [-n ROWS] [-l]\n"
+    puts("Subnet-Top 2.0.6\nUsage: subnet-top [-i IFACE] [-p 0..32] [-c FILE] [-f] [-t 1..60] [-n ROWS] [-l]\n"
          "A ASN, B BGP, C CIDR, +/- prefix, 1 Total, 2 TX, 3 RX, P provider, U unknown, G history, T period, S scale, H help, Q quit.\n"
          "No -i: main default-route Ethernet interface (or sole IPv4 Ethernet). Auto-detect one-arm forwarding.\n"
          "--forwarding: force ingress once. --interface-mode: force interface TX+RX. -i IFACE: override interface.\n"
@@ -371,7 +371,7 @@ static void display(const char *iface, int limit, int ui) {
     if (!ui) { printf("%s %s 2s %.3f 10s %.3f 40s %.3f Mbps TX-bytes %llu RX-bytes %llu unresolved-bytes %llu drops %u ifdrops %u overflow-bytes %llu conntrack %s nat-hits %llu cache-evictions %u TT-TX %llu TT-RX %llu AGTS-TX %llu AGTS-RX %llu TT-CONNS %s AGTS-CONNS %s CONNS %s\n", iface, view_forwarding ? "FORWARD-ONCE" : "INTERFACE", total_rate[0], total_rate[1], total_rate[2], (unsigned long long)total_tx, (unsigned long long)total_rx, (unsigned long long)unresolved, lost, device_lost, (unsigned long long)omitted, ct_active ? "on" : "off", (unsigned long long)ct_hits, ct_overflows, (unsigned long long)provider_bytes[0][0], (unsigned long long)provider_bytes[0][1], (unsigned long long)provider_bytes[1][0], (unsigned long long)provider_bytes[1][1], tt_count, agts_count, total_count); fflush(stdout); return; }
     erase();
     if (LINES < 12 || COLS < 60) { mvaddnstr(0, 0, "Resize terminal to at least 60x12; Q quits", COLS - 1); refresh(); return; }
-    mvprintw(0, 0, "SUBNET-TOP 2.0.5 | %s | %s | %s Mbps", iface, as_mode ? "ASN" : bgp_on ? "BGP" : custom ? "CIDR" : "fixed", sortmode == 1 ? "TX" : sortmode == 2 ? "RX" : "TOTAL");
+    mvprintw(0, 0, "SUBNET-TOP 2.0.6 | %s | %s | %s Mbps", iface, as_mode ? "ASN" : bgp_on ? "BGP" : custom ? "CIDR" : "fixed", sortmode == 1 ? "TX" : sortmode == 2 ? "RX" : "TOTAL");
     printw(" | %s%s", view_forwarding ? "FORWARD-ONCE" : "INTERFACE TX+RX", auto_mode ? " AUTO" : "");
     if (graph_mode) {
         double scale = 1; static const double fixed[] = {0, 100, 200, 500, 1000};
@@ -461,7 +461,7 @@ int main(int argc, char **argv) {
         case 'F': override = 1; break; case 'I': override = 0; break;
         case 'c': path = optarg; req = 1; break; case 'f': custom = bgp_on = as_mode = 0; break;
         case 't': interval = number(optarg, 1, 60); break; case 'n': limit = number(optarg, 1, 10000); break;
-        case 'l': choose(1); return 0; case 'v': puts("2.0.5"); return 0; case 'h': help(); return 0; default: help(); return 2;
+        case 'l': choose(1); return 0; case 'v': puts("2.0.6"); return 0; case 'h': help(); return 0; default: help(); return 2;
     }
     if (optind != argc) { help(); return 2; }
     if (!iface) iface = auto_interface();
